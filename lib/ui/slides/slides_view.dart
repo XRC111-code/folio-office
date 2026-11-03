@@ -1,0 +1,611 @@
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../../app/theme.dart';
+import '../../model/slide/presentation.dart';
+import '../common/ui_kit.dart';
+import 'slides_controller.dart';
+
+class SlidesView extends StatefulWidget {
+  const SlidesView({Key? key, required this.controller}) : super(key: key);
+
+  final SlidesController controller;
+
+  @override
+  State<SlidesView> createState() => _SlidesViewState();
+}
+
+class _SlidesViewState extends State<SlidesView> {
+  @override
+  Widget build(BuildContext context) {
+    final controller = widget.controller;
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, _) {
+        final presentation = controller.presentation;
+        return Container(
+          color: Wps.canvas,
+          child: Row(
+            children: [
+              if (MediaQuery.of(context).size.width >= 700)
+                _ThumbnailRail(controller: controller),
+              Expanded(
+                child: Column(
+                  children: [
+                    Expanded(
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          final scale = math.min(
+                            (constraints.maxWidth - 64) / presentation.width,
+                            (constraints.maxHeight - 56) / presentation.height,
+                          ).clamp(0.08, 2.0);
+                          return Center(
+                            child: Container(
+                              width: presentation.width * scale,
+                              height: presentation.height * scale,
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                boxShadow: [
+                                  BoxShadow(color: Colors.black.withOpacity(0.16), blurRadius: 16, offset: const Offset(0, 4)),
+                                ],
+                              ),
+                              child: SlideCanvas(
+                                controller: controller,
+                                slide: controller.slide,
+                                scale: scale,
+                                interactive: true,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    if (controller.showNotes) _NotesBar(controller: controller),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _ThumbnailRail extends StatelessWidget {
+  const _ThumbnailRail({required this.controller});
+
+  final SlidesController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final presentation = controller.presentation;
+    return Container(
+      width: 176,
+      decoration: const BoxDecoration(
+        color: Color(0xFFF7F8FA),
+        border: Border(right: BorderSide(color: Wps.border)),
+      ),
+      child: Column(
+        children: [
+          Container(
+            height: 30,
+            padding: const EdgeInsets.only(left: 10, right: 4),
+            child: Row(
+              children: [
+                Text('幻灯片', style: Wps.base(size: 11.5, color: Wps.textSecondary)),
+                const Spacer(),
+                InkWell(
+                  onTap: () => controller.addSlide(SlideLayout.titleContent),
+                  child: const SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: Icon(Icons.add, size: 15, color: Wps.textSecondary),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: ListView.builder(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              itemCount: presentation.slides.length,
+              itemBuilder: (context, index) {
+                final slide = presentation.slides[index];
+                final active = index == presentation.selectedIndex;
+                return _Thumbnail(
+                  index: index,
+                  slide: slide,
+                  presentation: presentation,
+                  active: active,
+                  onTap: () => controller.selectSlide(index),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Thumbnail extends StatelessWidget {
+  const _Thumbnail({
+    required this.index,
+    required this.slide,
+    required this.presentation,
+    required this.active,
+    required this.onTap,
+  });
+
+  final int index;
+  final Slide slide;
+  final Presentation presentation;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: 18,
+              child: Text('${index + 1}', style: Wps.base(size: 11, color: Wps.textTertiary)),
+            ),
+            Expanded(
+              child: AspectRatio(
+                aspectRatio: presentation.width / presentation.height,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    border: Border.all(color: active ? Wps.primary : Wps.borderStrong, width: active ? 2 : 1),
+                  ),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final scale = constraints.maxWidth / presentation.width;
+                      return ClipRect(
+                        child: SlideCanvas(
+                          controller: null,
+                          slide: slide,
+                          scale: scale,
+                          interactive: false,
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Renders one slide. When [interactive] is true shapes can be selected, moved,
+/// resized and their text edited in place.
+class SlideCanvas extends StatelessWidget {
+  const SlideCanvas({
+    Key? key,
+    required this.controller,
+    required this.slide,
+    required this.scale,
+    required this.interactive,
+  }) : super(key: key);
+
+  final SlidesController? controller;
+  final Slide slide;
+  final double scale;
+  final bool interactive;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      color: Color(slide.background),
+      child: Stack(
+        children: [
+          for (final shape in slide.shapes)
+            _ShapeItem(
+              key: ValueKey<String>('${slide.id}-${shape.id}'),
+              shape: shape,
+              scale: scale,
+              controller: controller,
+              interactive: interactive,
+              selected: controller?.selectedShapeId == shape.id,
+              editing: controller?.editingShapeId == shape.id,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ShapeItem extends StatelessWidget {
+  const _ShapeItem({
+    Key? key,
+    required this.shape,
+    required this.scale,
+    required this.controller,
+    required this.interactive,
+    required this.selected,
+    required this.editing,
+  }) : super(key: key);
+
+  final SlideShape shape;
+  final double scale;
+  final SlidesController? controller;
+  final bool interactive;
+  final bool selected;
+  final bool editing;
+
+  @override
+  Widget build(BuildContext context) {
+    if (shape.width <= 0 || shape.height <= 0) return const SizedBox.shrink();
+    final fontSize = math.max(1.0, shape.fontSize * scale);
+    final text = shape.bullet
+        ? shape.text.split('\n').map((line) => line.trim().isEmpty ? line : '•  $line').join('\n')
+        : shape.text;
+
+    Widget content;
+    if (editing && controller != null) {
+      content = _ShapeTextEditor(shape: shape, controller: controller!, scale: scale);
+    } else {
+      content = Align(
+        alignment: shape.anchor == 1
+            ? Alignment.topCenter
+            : shape.anchor == 2
+                ? Alignment.bottomCenter
+                : Alignment.center,
+        child: Text(
+          text,
+          textAlign: shape.align == 1
+              ? TextAlign.center
+              : shape.align == 2
+                  ? TextAlign.right
+                  : TextAlign.left,
+          style: TextStyle(
+            fontSize: fontSize,
+            color: Color(shape.color),
+            fontWeight: shape.bold ? FontWeight.w700 : FontWeight.w400,
+            fontStyle: shape.italic ? FontStyle.italic : FontStyle.normal,
+            decoration: shape.underline ? TextDecoration.underline : TextDecoration.none,
+            height: shape.lineSpacing,
+            fontFamily: shape.fontFamily,
+            fontFamilyFallback: const ['Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', 'Noto Sans CJK SC'],
+          ),
+        ),
+      );
+    }
+
+    final body = Container(
+      decoration: BoxDecoration(
+        color: shape.kind == ShapeKind.text ? (shape.fill == null ? null : Color(shape.fill!)) : (shape.fill == null ? null : Color(shape.fill!)),
+        border: shape.lineColor == null || shape.kind == ShapeKind.text
+            ? null
+            : Border.all(color: Color(shape.lineColor!), width: math.max(0.5, shape.lineWidth * scale)),
+        borderRadius: shape.kind == ShapeKind.roundRect
+            ? BorderRadius.circular(shape.cornerRadius * scale)
+            : BorderRadius.zero,
+      ),
+      padding: EdgeInsets.symmetric(
+        horizontal: shape.kind == ShapeKind.text ? 4 * scale : 12 * scale,
+        vertical: 6 * scale,
+      ),
+      child: shape.kind == ShapeKind.line && !editing
+          ? Container(color: Color(shape.color))
+          : ClipRect(child: content),
+    );
+
+    Widget decorated = body;
+    if (shape.kind == ShapeKind.ellipse) {
+      decorated = ClipOval(child: body);
+    }
+
+    final item = Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Positioned.fill(child: decorated),
+        if (selected && interactive && controller != null)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: Container(
+                decoration: BoxDecoration(border: Border.all(color: Wps.primary, width: 1.2)),
+              ),
+            ),
+          ),
+        if (selected && interactive && controller != null) ...[
+          _handle(Alignment.topLeft, -1, -1),
+          _handle(Alignment.topRight, 1, -1),
+          _handle(Alignment.bottomLeft, -1, 1),
+          _handle(Alignment.bottomRight, 1, 1),
+        ],
+      ],
+    );
+
+    return Positioned(
+      left: shape.x * scale,
+      top: shape.y * scale,
+      width: math.max(8, shape.width * scale),
+      height: math.max(4, shape.height * scale),
+      child: interactive && controller != null
+          ? GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => controller!.selectShape(shape.id),
+              onDoubleTap: () => controller!.beginEditText(shape.id),
+              onPanStart: (_) {
+                controller!.selectShape(shape.id);
+                controller!.beginTransform();
+              },
+              onPanUpdate: (details) {
+                controller!.moveShape(details.delta.dx / scale, details.delta.dy / scale);
+              },
+              onPanEnd: (_) => controller!.endTransform(),
+              child: item,
+            )
+          : item,
+    );
+  }
+
+  Widget _handle(Alignment alignment, int sx, int sy) {
+    return Positioned(
+      left: sx < 0 ? -4 : null,
+      right: sx > 0 ? -4 : null,
+      top: sy < 0 ? -4 : null,
+      bottom: sy > 0 ? -4 : null,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onPanStart: (_) => controller!.beginTransform(),
+        onPanUpdate: (details) {
+          controller!.resizeShape(details.delta.dx * sx / scale, details.delta.dy * sy / scale);
+        },
+        onPanEnd: (_) => controller!.endTransform(),
+        child: Container(
+          width: 8,
+          height: 8,
+          decoration: BoxDecoration(
+            color: Colors.white,
+            border: Border.all(color: Wps.primary, width: 1.2),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ShapeTextEditor extends StatefulWidget {
+  const _ShapeTextEditor({required this.shape, required this.controller, required this.scale});
+
+  final SlideShape shape;
+  final SlidesController controller;
+  final double scale;
+
+  @override
+  State<_ShapeTextEditor> createState() => _ShapeTextEditorState();
+}
+
+class _ShapeTextEditorState extends State<_ShapeTextEditor> {
+  late final TextEditingController _text;
+  late final FocusNode _focus;
+
+  @override
+  void initState() {
+    super.initState();
+    _text = TextEditingController(text: widget.shape.text);
+    _focus = FocusNode();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _focus.requestFocus());
+    _focus.addListener(() {
+      if (!_focus.hasFocus) {
+        widget.controller.endEditText();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _text.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final shape = widget.shape;
+    return TextField(
+      controller: _text,
+      focusNode: _focus,
+      maxLines: null,
+      expands: false,
+      textAlign: shape.align == 1
+          ? TextAlign.center
+          : shape.align == 2
+              ? TextAlign.right
+              : TextAlign.left,
+      style: TextStyle(
+        fontSize: math.max(1, shape.fontSize * widget.scale),
+        color: Color(shape.color),
+        fontWeight: shape.bold ? FontWeight.w700 : FontWeight.w400,
+        height: shape.lineSpacing,
+        fontFamily: shape.fontFamily,
+      ),
+      decoration: const InputDecoration(
+        isCollapsed: true,
+        border: InputBorder.none,
+        contentPadding: EdgeInsets.zero,
+      ),
+      onChanged: (value) => widget.controller.setShapeText(shape.id, value),
+      onSubmitted: (_) => widget.controller.endEditText(),
+    );
+  }
+}
+
+class _NotesBar extends StatelessWidget {
+  const _NotesBar({required this.controller});
+
+  final SlidesController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final slide = controller.slide;
+    return Container(
+      height: 64,
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        border: Border(top: BorderSide(color: Wps.border)),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      child: Row(
+        children: [
+          Text('备注', style: Wps.base(size: 11.5, color: Wps.textTertiary)),
+          const SizedBox(width: 10),
+          Expanded(
+            child: TextFormField(
+              key: ValueKey<String>('notes-${slide.id}'),
+              initialValue: slide.notes,
+              style: Wps.base(size: 12),
+              maxLines: 2,
+              decoration: const InputDecoration(
+                isCollapsed: true,
+                border: InputBorder.none,
+                hintText: '为当前幻灯片添加演讲备注…',
+                hintStyle: TextStyle(color: Wps.textTertiary, fontSize: 12),
+              ),
+              onChanged: controller.setNotes,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Full screen presentation mode.
+Future<void> showPresentation(BuildContext context, SlidesController controller) async {
+  await showGeneralDialog<void>(
+    context: context,
+    barrierDismissible: true,
+    barrierLabel: '放映',
+    barrierColor: Colors.black,
+    transitionDuration: const Duration(milliseconds: 180),
+    pageBuilder: (context, animation, secondary) => _PresentView(controller: controller),
+  );
+}
+
+class _PresentView extends StatefulWidget {
+  const _PresentView({required this.controller});
+
+  final SlidesController controller;
+
+  @override
+  State<_PresentView> createState() => _PresentViewState();
+}
+
+class _PresentViewState extends State<_PresentView> {
+  late int _index;
+  final FocusNode _focus = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    _index = widget.controller.presentation.selectedIndex;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _focus.requestFocus());
+  }
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
+
+  void _next() {
+    if (_index < widget.controller.presentation.slides.length - 1) {
+      setState(() => _index++);
+    }
+  }
+
+  void _prev() {
+    if (_index > 0) setState(() => _index--);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final presentation = widget.controller.presentation;
+    final slide = presentation.slides[_index];
+    return Focus(
+      focusNode: _focus,
+      onKey: (node, event) {
+        if (event is! RawKeyDownEvent) return KeyEventResult.ignored;
+        final key = event.logicalKey;
+        if (key == LogicalKeyboardKey.escape) {
+          Navigator.of(context).pop();
+          return KeyEventResult.handled;
+        }
+        if (key == LogicalKeyboardKey.arrowRight ||
+            key == LogicalKeyboardKey.space ||
+            key == LogicalKeyboardKey.pageDown) {
+          _next();
+          return KeyEventResult.handled;
+        }
+        if (key == LogicalKeyboardKey.arrowLeft || key == LogicalKeyboardKey.pageUp) {
+          _prev();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: GestureDetector(
+        onTap: _next,
+        onSecondaryTap: _prev,
+        child: Container(
+          color: Colors.black,
+          child: Stack(
+            children: [
+              Center(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final scale = math.min(
+                      constraints.maxWidth / presentation.width,
+                      constraints.maxHeight / presentation.height,
+                    );
+                    return SizedBox(
+                      width: presentation.width * scale,
+                      height: presentation.height * scale,
+                      child: SlideCanvas(
+                        controller: null,
+                        slide: slide,
+                        scale: scale,
+                        interactive: false,
+                      ),
+                    );
+                  },
+                ),
+              ),
+              Positioned(
+                bottom: 18,
+                right: 24,
+                child: Text(
+                  '${_index + 1} / ${presentation.slides.length}   ·   方向键翻页，Esc 退出',
+                  style: Wps.base(size: 12, color: Colors.white54),
+                ),
+              ),
+              Positioned(
+                top: 16,
+                right: 20,
+                child: IconButton(
+                  icon: const Icon(Icons.close, color: Colors.white70, size: 20),
+                  onPressed: () => Navigator.of(context).pop(),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

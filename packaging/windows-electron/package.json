@@ -1,0 +1,12 @@
+{
+  "name": "folio-office-windows-packaging",
+  "private": true,
+  "version": "1.0.0",
+  "description": "把 Folio Office 的 Web 产物封装成 Windows 便携版",
+  "scripts": {
+    "build": "bash build.sh"
+  },
+  "devDependencies": {
+    "resedit": "^3.1.0"
+  }
+}

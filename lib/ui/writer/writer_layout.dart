@@ -1,0 +1,177 @@
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+
+import '../../core/units.dart';
+import '../../model/text/text_document.dart';
+import 'writer_controller.dart';
+
+class PlacedBlock {
+  PlacedBlock({
+    required this.block,
+    required this.top,
+    required this.left,
+    required this.width,
+    required this.height,
+    required this.isList,
+  });
+
+  final DocBlock block;
+  final double top;
+  final double left;
+  final double width;
+  final double height;
+  final bool isList;
+
+  String get id => block.id;
+}
+
+class WriterPageLayout {
+  WriterPageLayout(this.index);
+
+  final int index;
+  final List<PlacedBlock> blocks = <PlacedBlock>[];
+
+  /// 1-based number drawn in the page footer.
+  int number = 1;
+}
+
+/// Paginates a document into physical pages.
+///
+/// Blocks are measured with the same [TextSpan] the editor renders, so page
+/// breaks match what the user sees. A block never splits across pages, which is
+/// what LibreOffice does for table rows and what we do for paragraphs too.
+class WriterLayout {
+  WriterLayout({
+    required this.pages,
+    required this.zoom,
+    required this.pageWidth,
+    required this.pageHeight,
+    required this.marginLeft,
+    required this.marginTop,
+    required this.contentWidth,
+    required this.contentHeight,
+    required this.setup,
+  });
+
+  final List<WriterPageLayout> pages;
+  final double zoom;
+  final double pageWidth;
+  final double pageHeight;
+  final double marginLeft;
+  final double marginTop;
+  final double contentWidth;
+  final double contentHeight;
+  final PageSetup setup;
+
+  static const double listIndent = 24;
+  static const double lineGap = 20;
+
+  static WriterLayout compute(TextDocument document, double zoom) {
+    final setup = document.pageSetup;
+    final pageWidth = setup.widthPx * zoom;
+    final pageHeight = setup.heightPx * zoom;
+    final marginLeft = Units.ptToPx(setup.marginLeftPt) * zoom;
+    final marginTop = Units.ptToPx(setup.marginTopPt) * zoom;
+    final contentWidth = math.max(40.0, pageWidth - marginLeft - Units.ptToPx(setup.marginRightPt) * zoom);
+    final contentHeight = math.max(40.0, pageHeight - marginTop - Units.ptToPx(setup.marginBottomPt) * zoom);
+
+    final pages = <WriterPageLayout>[WriterPageLayout(0)];
+    var page = pages.first;
+    var y = 0.0;
+
+    void newPage() {
+      page = WriterPageLayout(pages.length);
+      pages.add(page);
+      y = 0;
+    }
+
+    for (final block in document.blocks) {
+      if (block is ParagraphBlock && block.type == BlockType.pageBreak) {
+        newPage();
+        continue;
+      }
+      if (block is ParagraphBlock && block.pageBreakBefore && page.blocks.isNotEmpty) {
+        newPage();
+      }
+
+      final isList = block is ParagraphBlock && block.isList;
+      final indent = block is ParagraphBlock ? block.indentLeftPt * zoom : 0.0;
+      final listInset = isList ? listIndent * zoom : 0.0;
+      final width = math.max(20.0, contentWidth - indent - listInset);
+      final height = _measureBlock(block, document, width, zoom);
+      final spaceBefore = block is ParagraphBlock ? block.spaceBeforePt * zoom : 0.0;
+      final spaceAfter = block is ParagraphBlock ? block.spaceAfterPt * zoom : 0.0;
+
+      if (page.blocks.isNotEmpty && y + spaceBefore + height > contentHeight) {
+        newPage();
+      }
+      if (page.blocks.isNotEmpty) y += spaceBefore;
+      final top = y;
+      page.blocks.add(PlacedBlock(
+        block: block,
+        top: top,
+        left: marginLeft + indent + listInset,
+        width: width,
+        height: height,
+        isList: isList,
+      ));
+      y += height + spaceAfter;
+    }
+
+    for (var i = 0; i < pages.length; i++) {
+      pages[i].number = i + 1;
+    }
+    document.cachedPages = pages.length;
+
+    return WriterLayout(
+      pages: pages,
+      zoom: zoom,
+      pageWidth: pageWidth,
+      pageHeight: pageHeight,
+      marginLeft: marginLeft,
+      marginTop: marginTop,
+      contentWidth: contentWidth,
+      contentHeight: contentHeight,
+      setup: setup,
+    );
+  }
+
+  static double _measureBlock(DocBlock block, TextDocument document, double width, double zoom) {
+    if (block is TableBlock) {
+      final rows = math.max(1, block.rows.length);
+      return rows * tableRowHeight * zoom + 2;
+    }
+    if (block is! ParagraphBlock) return 0;
+    final span = buildParagraphSpan(block, document, zoom: zoom);
+    final painter = TextPainter(
+      text: span,
+      textDirection: TextDirection.ltr,
+      textAlign: _textAlign(block.align),
+      strutStyle: StrutStyle(
+        fontSize: blockFontPx(block, zoom: zoom),
+        height: block.lineHeight,
+      ),
+      maxLines: null,
+    );
+    painter.layout(maxWidth: width);
+    final height = painter.height;
+    final minLine = blockFontPx(block, zoom: zoom) * block.lineHeight;
+    return math.max(minLine, height);
+  }
+
+  static TextAlign _textAlign(int align) {
+    switch (align) {
+      case TextAlignKind.center:
+        return TextAlign.center;
+      case TextAlignKind.right:
+        return TextAlign.right;
+      case TextAlignKind.justify:
+        return TextAlign.justify;
+      default:
+        return TextAlign.left;
+    }
+  }
+
+  static const double tableRowHeight = 28;
+}

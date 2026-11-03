@@ -1,0 +1,475 @@
+import 'dart:math' as math;
+
+import '../../core/document.dart';
+import '../../core/units.dart';
+
+enum ShapeKind { rectangle, roundRect, ellipse, line, text }
+
+enum SlideLayout { titleSlide, titleContent, sectionHeader, twoContent, titleOnly, blank }
+
+extension SlideLayoutX on SlideLayout {
+  String get label {
+    switch (this) {
+      case SlideLayout.titleSlide:
+        return '标题幻灯片';
+      case SlideLayout.titleContent:
+        return '标题和内容';
+      case SlideLayout.sectionHeader:
+        return '节标题';
+      case SlideLayout.twoContent:
+        return '两栏内容';
+      case SlideLayout.titleOnly:
+        return '仅标题';
+      case SlideLayout.blank:
+        return '空白';
+    }
+  }
+}
+
+class SlideShape {
+  SlideShape({
+    required this.id,
+    required this.kind,
+    required this.x,
+    required this.y,
+    required this.width,
+    required this.height,
+    this.text = '',
+    this.fontFamily = '微软雅黑',
+    this.fontSize = 20,
+    this.bold = false,
+    this.italic = false,
+    this.underline = false,
+    this.color = 0xFF202124,
+    this.align = 0,
+    this.anchor = 0,
+    this.fill,
+    this.lineColor,
+    this.lineWidth = 1,
+    this.cornerRadius = 12,
+    this.bullet = false,
+    this.lineSpacing = 1.3,
+  });
+
+  final String id;
+  ShapeKind kind;
+  double x;
+  double y;
+  double width;
+  double height;
+  String text;
+  String fontFamily;
+  double fontSize;
+  bool bold;
+  bool italic;
+  bool underline;
+  int color;
+
+  /// 0 left, 1 center, 2 right, 3 justify.
+  int align;
+
+  /// 0 middle, 1 top, 2 bottom.
+  int anchor;
+  int? fill;
+  int? lineColor;
+  double lineWidth;
+  double cornerRadius;
+  bool bullet;
+  double lineSpacing;
+
+  SlideShape copy({String? id}) => SlideShape(
+        id: id ?? this.id,
+        kind: kind,
+        x: x,
+        y: y,
+        width: width,
+        height: height,
+        text: text,
+        fontFamily: fontFamily,
+        fontSize: fontSize,
+        bold: bold,
+        italic: italic,
+        underline: underline,
+        color: color,
+        align: align,
+        anchor: anchor,
+        fill: fill,
+        lineColor: lineColor,
+        lineWidth: lineWidth,
+        cornerRadius: cornerRadius,
+        bullet: bullet,
+        lineSpacing: lineSpacing,
+      );
+
+  bool get isEmptyText => text.trim().isEmpty;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'k': kind.index,
+        'x': x,
+        'y': y,
+        'w': width,
+        'h': height,
+        't': text,
+        'ff': fontFamily,
+        'fs': fontSize,
+        'b': bold ? 1 : 0,
+        'i': italic ? 1 : 0,
+        'u': underline ? 1 : 0,
+        'c': color,
+        'al': align,
+        'an': anchor,
+        'f': fill,
+        'l': lineColor,
+        'lw': lineWidth,
+        'cr': cornerRadius,
+        'bu': bullet ? 1 : 0,
+        'ls': lineSpacing,
+      };
+
+  static SlideShape fromJson(Map<String, dynamic> j) => SlideShape(
+        id: j['id'] as String,
+        kind: ShapeKind.values[(j['k'] as int?) ?? 0],
+        x: (j['x'] as num).toDouble(),
+        y: (j['y'] as num).toDouble(),
+        width: (j['w'] as num).toDouble(),
+        height: (j['h'] as num).toDouble(),
+        text: j['t'] as String? ?? '',
+        fontFamily: j['ff'] as String? ?? '微软雅黑',
+        fontSize: (j['fs'] as num?)?.toDouble() ?? 20,
+        bold: j['b'] == 1,
+        italic: j['i'] == 1,
+        underline: j['u'] == 1,
+        color: (j['c'] as int?) ?? 0xFF202124,
+        align: (j['al'] as int?) ?? 0,
+        anchor: (j['an'] as int?) ?? 0,
+        fill: j['f'] as int?,
+        lineColor: j['l'] as int?,
+        lineWidth: (j['lw'] as num?)?.toDouble() ?? 1,
+        cornerRadius: (j['cr'] as num?)?.toDouble() ?? 12,
+        bullet: j['bu'] == 1,
+        lineSpacing: (j['ls'] as num?)?.toDouble() ?? 1.3,
+      );
+}
+
+String newShapeId() => 'sp${DateTime.now().microsecondsSinceEpoch}${_shapeSeq++}';
+int _shapeSeq = 0;
+
+class Slide {
+  Slide({
+    required this.id,
+    required this.layout,
+    List<SlideShape>? shapes,
+    this.background = 0xFFFFFFFF,
+    this.notes = '',
+  }) : shapes = shapes ?? <SlideShape>[];
+
+  final String id;
+  SlideLayout layout;
+  final List<SlideShape> shapes;
+  int background;
+  String notes;
+
+  SlideShape? shapeById(String id) {
+    for (final s in shapes) {
+      if (s.id == id) return s;
+    }
+    return null;
+  }
+
+  String get titleText {
+    for (final s in shapes) {
+      if (s.text.trim().isNotEmpty && (s.fontSize >= 28 || s.kind == ShapeKind.text)) return s.text.split('\n').first;
+    }
+    return shapes.isNotEmpty ? shapes.first.text.split('\n').first : '';
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'layout': layout.index,
+        'bg': background,
+        'notes': notes,
+        'shapes': shapes.map((s) => s.toJson()).toList(),
+      };
+
+  static Slide fromJson(Map<String, dynamic> j) => Slide(
+        id: j['id'] as String,
+        layout: SlideLayout.values[(j['layout'] as int?) ?? 0],
+        background: (j['bg'] as int?) ?? 0xFFFFFFFF,
+        notes: j['notes'] as String? ?? '',
+        shapes: (j['shapes'] as List? ?? const [])
+            .map((s) => SlideShape.fromJson(s as Map<String, dynamic>))
+            .toList(),
+      );
+
+  Slide clone() => Slide.fromJson(toJson());
+}
+
+class Presentation extends OfficeDocument {
+  Presentation({
+    String? id,
+    String title = '无标题演示文稿',
+    List<Slide>? slides,
+    this.width = 1280,
+    this.height = 720,
+    this.accent = 0xFF1B6FF3,
+  })  : slides = slides ?? <Slide>[],
+        super(kind: DocKind.slide, id: id ?? nextDocumentId(), title: title);
+
+  final List<Slide> slides;
+
+  /// Slide canvas size in logical pixels (16:9 by default).
+  double width;
+  double height;
+  int accent;
+
+  int selectedIndex = 0;
+
+  static const List<int> palette = [
+    0xFF1B6FF3,
+    0xFF13A05A,
+    0xFFF2994A,
+    0xFFEB5757,
+    0xFF9B51E0,
+    0xFF2D9CDB,
+    0xFF56CCF2,
+    0xFF6B7280,
+  ];
+
+  Slide get activeSlide => slides[selectedIndex.clamp(0, slides.length - 1) as int];
+
+  static Presentation blank({String title = '无标题演示文稿'}) {
+    final p = Presentation(title: title);
+    p.slides.add(p._buildSlide(SlideLayout.titleSlide, 0));
+    return p;
+  }
+
+  static Presentation sample({String title = '产品发布'}) {
+    final p = Presentation(title: title);
+    p.slides.addAll([
+      p._buildSlide(SlideLayout.titleSlide, 0),
+      p._buildSlide(SlideLayout.titleContent, 1),
+      p._buildSlide(SlideLayout.twoContent, 2),
+      p._buildSlide(SlideLayout.sectionHeader, 3),
+    ]);
+    // Fill the samples with believable copy.
+    final s0 = p.slides[0];
+    s0.shapes[0].text = 'Folio Office';
+    s0.shapes[1].text = 'Flutter 构建的跨平台办公套件\nWPS 风格界面 · LibreOffice 式过滤器';
+    s0.shapes[0].fontSize = 54;
+    s0.shapes[0].color = 0xFF10233F;
+    s0.shapes[1].color = 0xFF5B6470;
+
+    final s1 = p.slides[1];
+    s1.shapes[0].text = '核心模块';
+    s1.shapes[1].text = '文字：分页文档模型，支持标题、列表、引用与段落格式\n'
+        '表格：公式引擎、单元格样式、合并与冻结窗格\n'
+        '演示：形状与文本排版，支持幻灯片放映';
+
+    final s2 = p.slides[2];
+    s2.shapes[0].text = '文件格式支持';
+    s2.shapes[1].text = '• .docx / .xlsx / .pptx 双向读写\n• .csv / .txt 纯文本导入导出\n• .html 富文本导出';
+    s2.shapes[2].text = '架构特点\n• 统一的包（OPC）解析层\n• 快照式撤销栈\n• 与渲染层解耦的文档模型';
+
+    final s3 = p.slides[3];
+    s3.shapes[0].text = '开始使用';
+    s3.shapes[1].text = '从起始页新建，或直接打开现有 OOXML 文件';
+    return p;
+  }
+
+  Slide _buildSlide(SlideLayout layout, int index) {
+    final slide = Slide(id: 'sl${DateTime.now().microsecondsSinceEpoch}$index', layout: layout);
+    switch (layout) {
+      case SlideLayout.titleSlide:
+        slide.shapes.add(SlideShape(
+          id: newShapeId(),
+          kind: ShapeKind.text,
+          x: width * 0.1,
+          y: height * 0.3,
+          width: width * 0.8,
+          height: 110,
+          text: '单击此处添加标题',
+          fontSize: 48,
+          bold: true,
+          align: 1,
+          anchor: 2,
+          color: 0xFFA9B2C0,
+        ));
+        slide.shapes.add(SlideShape(
+          id: newShapeId(),
+          kind: ShapeKind.text,
+          x: width * 0.1,
+          y: height * 0.48,
+          width: width * 0.8,
+          height: 90,
+          text: '单击此处添加副标题',
+          fontSize: 20,
+          align: 1,
+          anchor: 1,
+          color: 0xFFBBC3CE,
+        ));
+        break;
+      case SlideLayout.titleContent:
+        slide.shapes.add(_titleShape('单击此处添加标题'));
+        slide.shapes.add(SlideShape(
+          id: newShapeId(),
+          kind: ShapeKind.text,
+          x: width * 0.09,
+          y: height * 0.24,
+          width: width * 0.82,
+          height: height * 0.62,
+          fontSize: 22,
+          bullet: true,
+          lineSpacing: 1.7,
+          color: 0xFF2B3542,
+        ));
+        break;
+      case SlideLayout.sectionHeader:
+        slide.shapes.add(SlideShape(
+          id: newShapeId(),
+          kind: ShapeKind.text,
+          x: width * 0.1,
+          y: height * 0.35,
+          width: width * 0.8,
+          height: 80,
+          text: '章节标题',
+          fontSize: 40,
+          bold: true,
+          align: 1,
+          color: 0xFF10233F,
+        ));
+        slide.shapes.add(SlideShape(
+          id: newShapeId(),
+          kind: ShapeKind.text,
+          x: width * 0.1,
+          y: height * 0.5,
+          width: width * 0.8,
+          height: 60,
+          text: '章节说明文字',
+          fontSize: 18,
+          align: 1,
+          color: 0xFF6B7280,
+        ));
+        break;
+      case SlideLayout.twoContent:
+        slide.shapes.add(_titleShape('两个内容占位符'));
+        slide.shapes.add(SlideShape(
+          id: newShapeId(),
+          kind: ShapeKind.text,
+          x: width * 0.07,
+          y: height * 0.26,
+          width: width * 0.41,
+          height: height * 0.6,
+          fontSize: 20,
+          bullet: true,
+          lineSpacing: 1.6,
+          fill: 0xFFF4F7FC,
+          color: 0xFF2B3542,
+        ));
+        slide.shapes.add(SlideShape(
+          id: newShapeId(),
+          kind: ShapeKind.text,
+          x: width * 0.52,
+          y: height * 0.26,
+          width: width * 0.41,
+          height: height * 0.6,
+          fontSize: 20,
+          bullet: true,
+          lineSpacing: 1.6,
+          fill: 0xFFF4F7FC,
+          color: 0xFF2B3542,
+        ));
+        break;
+      case SlideLayout.titleOnly:
+        slide.shapes.add(_titleShape('单击此处添加标题'));
+        break;
+      case SlideLayout.blank:
+        break;
+    }
+    return slide;
+  }
+
+  SlideShape _titleShape(String text) => SlideShape(
+        id: newShapeId(),
+        kind: ShapeKind.text,
+        x: width * 0.07,
+        y: height * 0.08,
+        width: width * 0.86,
+        height: 88,
+        text: text,
+        fontSize: 34,
+        bold: true,
+        color: 0xFF10233F,
+      );
+
+  void addSlide(SlideLayout layout) {
+    final slide = _buildSlide(layout, slides.length);
+    slides.insert(math.min(selectedIndex + 1, slides.length), slide);
+    selectedIndex = math.min(selectedIndex + 1, slides.length - 1);
+    touch();
+  }
+
+  void duplicateSlide() {
+    final copy = activeSlide.clone();
+    final newSlide = Slide(
+      id: 'sl${DateTime.now().microsecondsSinceEpoch}',
+      layout: copy.layout,
+      background: copy.background,
+      notes: copy.notes,
+      shapes: copy.shapes.map((s) => s.copy(id: newShapeId())).toList(),
+    );
+    slides.insert(selectedIndex + 1, newSlide);
+    selectedIndex = selectedIndex + 1;
+    touch();
+  }
+
+  void deleteSlide(int index) {
+    if (slides.length <= 1) return;
+    slides.removeAt(index);
+    selectedIndex = selectedIndex.clamp(0, slides.length - 1) as int;
+    touch();
+  }
+
+  void moveSlide(int from, int to) {
+    if (from < 0 || from >= slides.length) return;
+    final slide = slides.removeAt(from);
+    final target = to.clamp(0, slides.length) as int;
+    slides.insert(target, slide);
+    selectedIndex = target;
+    touch();
+  }
+
+  @override
+  int get pageCount => slides.length;
+
+  @override
+  String get statistics => '第 ${selectedIndex + 1} 张，共 ${slides.length} 张';
+
+  @override
+  PageSetup get pageSetup => PageSetup()..paper = PaperSize.letter;
+
+  @override
+  Map<String, dynamic> toJson() => {
+        'kind': 'slide',
+        'title': title,
+        'w': width,
+        'h': height,
+        'accent': accent,
+        'selected': selectedIndex,
+        'slides': slides.map((s) => s.toJson()).toList(),
+      };
+
+  @override
+  void applyJson(Map<String, dynamic> json) {
+    title = json['title'] as String? ?? title;
+    width = (json['w'] as num?)?.toDouble() ?? width;
+    height = (json['h'] as num?)?.toDouble() ?? height;
+    accent = (json['accent'] as int?) ?? accent;
+    slides.clear();
+    for (final s in (json['slides'] as List? ?? const [])) {
+      slides.add(Slide.fromJson(s as Map<String, dynamic>));
+    }
+    if (slides.isEmpty) slides.add(_buildSlide(SlideLayout.blank, 0));
+    selectedIndex = ((json['selected'] as int?) ?? 0).clamp(0, slides.length - 1) as int;
+  }
+}
