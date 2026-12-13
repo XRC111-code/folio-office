@@ -84,10 +84,13 @@ class _BackstageState extends State<Backstage> {
                       height: 40,
                       padding: const EdgeInsets.symmetric(horizontal: 18),
                       decoration: BoxDecoration(
-                        color: _selected == i ? Colors.white : Colors.transparent,
+                        color:
+                            _selected == i ? Colors.white : Colors.transparent,
                         border: Border(
                           left: BorderSide(
-                            color: _selected == i ? Wps.primary : Colors.transparent,
+                            color: _selected == i
+                                ? Wps.primary
+                                : Colors.transparent,
                             width: 3,
                           ),
                         ),
@@ -98,7 +101,9 @@ class _BackstageState extends State<Backstage> {
                         style: Wps.base(
                           size: 13,
                           color: _selected == i ? Wps.primary : Wps.text,
-                          weight: _selected == i ? FontWeight.w600 : FontWeight.w400,
+                          weight: _selected == i
+                              ? FontWeight.w600
+                              : FontWeight.w400,
                         ),
                       ),
                     ),
@@ -110,9 +115,12 @@ class _BackstageState extends State<Backstage> {
                     onTap: widget.onClose,
                     child: Row(
                       children: [
-                        const Icon(Icons.arrow_back, size: 14, color: Wps.textSecondary),
+                        const Icon(Icons.arrow_back,
+                            size: 14, color: Wps.textSecondary),
                         const SizedBox(width: 6),
-                        Text('返回文档', style: Wps.base(size: 12, color: Wps.textSecondary)),
+                        Text('返回文档',
+                            style:
+                                Wps.base(size: 12, color: Wps.textSecondary)),
                       ],
                     ),
                   ),
@@ -140,7 +148,8 @@ class _BackstageState extends State<Backstage> {
           children: [
             Text('新建文档', style: Wps.base(size: 20, weight: FontWeight.w600)),
             const SizedBox(height: 6),
-            Text('选择一种模块开始工作', style: Wps.base(size: 12, color: Wps.textTertiary)),
+            Text('选择一种模块开始工作',
+                style: Wps.base(size: 12, color: Wps.textTertiary)),
             const SizedBox(height: 22),
             Row(
               children: [
@@ -177,7 +186,8 @@ class _BackstageState extends State<Backstage> {
           children: [
             Text('打开文件', style: Wps.base(size: 20, weight: FontWeight.w600)),
             const SizedBox(height: 16),
-            PrimaryButton(label: '浏览文件…', icon: Icons.folder_open, onTap: widget.onOpen),
+            PrimaryButton(
+                label: '浏览文件…', icon: Icons.folder_open, onTap: widget.onOpen),
             const SizedBox(height: 24),
             Text('最近使用', style: Wps.base(size: 13, weight: FontWeight.w600)),
             const SizedBox(height: 10),
@@ -187,17 +197,22 @@ class _BackstageState extends State<Backstage> {
               for (final entry in widget.state.recent)
                 Container(
                   margin: const EdgeInsets.only(bottom: 6),
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                   decoration: BoxDecoration(
                     border: Border.all(color: Wps.border),
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Row(
                     children: [
-                      Icon(iconForKind(entry.kind), size: 16, color: colorForKind(entry.kind)),
+                      Icon(iconForKind(entry.kind),
+                          size: 16, color: colorForKind(entry.kind)),
                       const SizedBox(width: 10),
-                      Expanded(child: Text(entry.title, style: Wps.base(size: 12.5))),
-                      Text(formatBytes(entry.size), style: Wps.base(size: 11, color: Wps.textTertiary)),
+                      Expanded(
+                          child:
+                              Text(entry.title, style: Wps.base(size: 12.5))),
+                      Text(formatBytes(entry.size),
+                          style: Wps.base(size: 11, color: Wps.textTertiary)),
                     ],
                   ),
                 ),
@@ -209,15 +224,19 @@ class _BackstageState extends State<Backstage> {
           children: [
             Text('导出', style: Wps.base(size: 20, weight: FontWeight.w600)),
             const SizedBox(height: 6),
-            Text('通过内置过滤器导出为其他格式', style: Wps.base(size: 12, color: Wps.textTertiary)),
+            Text('通过内置过滤器导出为其他格式',
+                style: Wps.base(size: 12, color: Wps.textTertiary)),
             const SizedBox(height: 20),
             if (doc == null)
-              Text('请先打开一个文档', style: Wps.base(size: 12, color: Wps.textTertiary))
+              Text('请先打开一个文档',
+                  style: Wps.base(size: 12, color: Wps.textTertiary))
             else
-              for (final format in DocumentService.formatsFor(doc.kind, forExport: true))
+              for (final format
+                  in DocumentService.formatsFor(doc.kind, forExport: true))
                 Container(
                   margin: const EdgeInsets.only(bottom: 8),
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                   decoration: BoxDecoration(
                     border: Border.all(color: Wps.border),
                     borderRadius: BorderRadius.circular(6),
@@ -233,7 +252,10 @@ class _BackstageState extends State<Backstage> {
                           borderRadius: BorderRadius.circular(4),
                         ),
                         child: Text(format.extensionUpper,
-                            style: Wps.base(size: 10.5, color: Wps.primary, weight: FontWeight.w700)),
+                            style: Wps.base(
+                                size: 10.5,
+                                color: Wps.primary,
+                                weight: FontWeight.w700)),
                       ),
                       const SizedBox(width: 12),
                       Expanded(
@@ -242,11 +264,13 @@ class _BackstageState extends State<Backstage> {
                           children: [
                             Text(format.name, style: Wps.base(size: 12.5)),
                             Text(format.description,
-                                style: Wps.base(size: 11, color: Wps.textTertiary)),
+                                style: Wps.base(
+                                    size: 11, color: Wps.textTertiary)),
                           ],
                         ),
                       ),
-                      SecondaryButton(label: '导出', onTap: () => widget.onExport(format.id)),
+                      SecondaryButton(
+                          label: '导出', onTap: () => widget.onExport(format.id)),
                     ],
                   ),
                 ),
@@ -256,7 +280,8 @@ class _BackstageState extends State<Backstage> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('关于 Folio Office', style: Wps.base(size: 20, weight: FontWeight.w600)),
+            Text('关于 Folio Office',
+                style: Wps.base(size: 20, weight: FontWeight.w600)),
             const SizedBox(height: 16),
             Container(
               padding: const EdgeInsets.all(20),
@@ -285,8 +310,15 @@ class _BackstageState extends State<Backstage> {
                   _kv('支持格式', 'docx / xlsx / pptx / csv / txt / html / folio'),
                   _kv('撤销模型', '文档级快照栈，支持合并连续输入'),
                   _kv('渲染', 'CustomPainter 网格 + 分页文本排版'),
+                  _kv('界面字体', 'HarmonyOS Sans SC'),
                 ],
               ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'HarmonyOS Sans 字体版权归华为终端有限公司所有，按《HarmonyOS Sans Fonts License Agreement》'
+              '随本软件分发，未作任何修改。许可全文见 assets/fonts/HarmonyOS_Sans_LICENSE.txt。',
+              style: Wps.base(size: 11.5, color: Wps.textTertiary),
             ),
           ],
         );
@@ -298,7 +330,8 @@ class _BackstageState extends State<Backstage> {
             Text('文档信息', style: Wps.base(size: 20, weight: FontWeight.w600)),
             const SizedBox(height: 16),
             if (doc == null)
-              Text('当前没有打开的文档', style: Wps.base(size: 12, color: Wps.textTertiary))
+              Text('当前没有打开的文档',
+                  style: Wps.base(size: 12, color: Wps.textTertiary))
             else
               Container(
                 padding: const EdgeInsets.all(20),
@@ -311,21 +344,25 @@ class _BackstageState extends State<Backstage> {
                   children: [
                     Row(
                       children: [
-                        Icon(iconForKind(doc.kind), size: 22, color: colorForKind(doc.kind)),
+                        Icon(iconForKind(doc.kind),
+                            size: 22, color: colorForKind(doc.kind)),
                         const SizedBox(width: 10),
                         Expanded(
                           child: Text(doc.title,
-                              style: Wps.base(size: 15, weight: FontWeight.w600)),
+                              style:
+                                  Wps.base(size: 15, weight: FontWeight.w600)),
                         ),
                         if (doc.dirty)
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 3),
                             decoration: BoxDecoration(
                               color: const Color(0xFFFFF4E5),
                               borderRadius: BorderRadius.circular(10),
                             ),
                             child: Text('未保存',
-                                style: Wps.base(size: 10.5, color: Wps.accentOrange)),
+                                style: Wps.base(
+                                    size: 10.5, color: Wps.accentOrange)),
                           ),
                       ],
                     ),
@@ -337,7 +374,10 @@ class _BackstageState extends State<Backstage> {
                     const SizedBox(height: 16),
                     Row(
                       children: [
-                        PrimaryButton(label: '保存', icon: Icons.save, onTap: widget.onSave),
+                        PrimaryButton(
+                            label: '保存',
+                            icon: Icons.save,
+                            onTap: widget.onSave),
                         const SizedBox(width: 10),
                         SecondaryButton(label: '另存为', onTap: widget.onSaveAs),
                       ],
@@ -358,7 +398,8 @@ class _BackstageState extends State<Backstage> {
         children: [
           SizedBox(
             width: 90,
-            child: Text(key, style: Wps.base(size: 11.5, color: Wps.textTertiary)),
+            child:
+                Text(key, style: Wps.base(size: 11.5, color: Wps.textTertiary)),
           ),
           Expanded(child: Text(value, style: Wps.base(size: 12))),
         ],
@@ -411,9 +452,11 @@ class _NewTileState extends State<_NewTile> {
               children: [
                 Icon(widget.icon, size: 26, color: widget.color),
                 const Spacer(),
-                Text(widget.title, style: Wps.base(size: 13.5, weight: FontWeight.w600)),
+                Text(widget.title,
+                    style: Wps.base(size: 13.5, weight: FontWeight.w600)),
                 const SizedBox(height: 3),
-                Text(widget.subtitle, style: Wps.base(size: 11, color: Wps.textTertiary)),
+                Text(widget.subtitle,
+                    style: Wps.base(size: 11, color: Wps.textTertiary)),
               ],
             ),
           ),

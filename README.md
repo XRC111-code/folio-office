@@ -135,6 +135,24 @@ flutter test
 - `test/writer_test.dart`：段落输入、回车分段、撤销
 - `test/filters_test.dart`：docx / xlsx / pptx / csv / folio 的导出导入往返
 
+## 界面字体
+
+UI 默认字体是 **HarmonyOS Sans SC**，字体文件随包分发（`assets/fonts/`，三个字重：
+Regular 400 / Medium 500 / Bold 700），因此 Web、Windows、Android、Linux 上的界面
+字形完全一致，不依赖系统是否装了这款字体。
+
+`Wps.uiFont` 与 `Wps.uiFontFallback` 是唯一的字体入口：主题、`Wps.base()`、表格
+表头绘制都从这里取族名，改字体只需要动这两个常量。文档内容字体与界面字体相互独立——
+新建文字文档仍是宋体、演示仍是微软雅黑，避免导出的 docx / pptx 因缺字体而在 Word 里变样。
+
+三个字重合计 23.6 MB，是产物体积的主要增长项（Web 产物 7.5 MB → 45 MB，APK 19.6 MB → 43 MB）。
+布局上的代价只有两处需要留意：功能区在 1280 px 宽度下仍不换行；窄屏（< 620 px）的
+标签栏和状态栏按原规则隐藏次要元素后没有出现溢出。
+
+字体版权归华为终端有限公司所有，按 [HarmonyOS Sans Fonts License Agreement](assets/fonts/HarmonyOS_Sans_LICENSE.txt)
+随本软件分发，未作修改；该许可要求显著标注，软件内「文件 → 关于」页有对应声明。
+字体文件不在 MIT 许可范围内。
+
 ## 设计说明
 
 - **撤销栈**：文档级快照（`pushUndo` / `pushUndoState`），连续按键按 600 ms 合并为一步，

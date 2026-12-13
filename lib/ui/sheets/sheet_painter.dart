@@ -30,7 +30,8 @@ class SheetGridPainter extends CustomPainter {
     final zoom = controller.zoom;
     final headerW = metrics.headerWidth;
     final headerH = metrics.headerHeight;
-    final body = Rect.fromLTWH(headerW, headerH, math.max(0, size.width - headerW), math.max(0, size.height - headerH));
+    final body = Rect.fromLTWH(headerW, headerH,
+        math.max(0, size.width - headerW), math.max(0, size.height - headerH));
 
     canvas.drawRect(Offset.zero & size, Paint()..color = Colors.white);
     if (body.width <= 0 || body.height <= 0) return;
@@ -43,26 +44,41 @@ class SheetGridPainter extends CustomPainter {
     canvas.save();
     canvas.clipRect(body);
 
-    double xOf(int col) => headerW + metrics.colLeft(sheet, col) - headerW - controller.scrollX;
-    double yOf(int row) => headerH + metrics.rowTop(sheet, row) - headerH - controller.scrollY;
+    double xOf(int col) =>
+        headerW + metrics.colLeft(sheet, col) - headerW - controller.scrollX;
+    double yOf(int row) =>
+        headerH + metrics.rowTop(sheet, row) - headerH - controller.scrollY;
 
     // Scrolled cells first, frozen cells are painted afterwards so they stay on
     // top of the scrolling content.
-    _paintCells(canvas, sheet, metrics, firstRow, lastRow, firstCol, lastCol, xOf, yOf, zoom, frozenPass: false);
+    _paintCells(canvas, sheet, metrics, firstRow, lastRow, firstCol, lastCol,
+        xOf, yOf, zoom,
+        frozenPass: false);
 
     if (sheet.frozenRows > 0 || sheet.frozenCols > 0) {
-      double xFrozen(int col) => headerW + metrics.colLeft(sheet, col) - headerW;
+      double xFrozen(int col) =>
+          headerW + metrics.colLeft(sheet, col) - headerW;
       double yFrozen(int row) => headerH + metrics.rowTop(sheet, row) - headerH;
-      final frozenLastRow = sheet.frozenRows > 0 ? math.min(sheet.frozenRows - 1, sheet.rowCount - 1) : -1;
-      final frozenLastCol = sheet.frozenCols > 0 ? math.min(sheet.frozenCols - 1, sheet.colCount - 1) : -1;
+      final frozenLastRow = sheet.frozenRows > 0
+          ? math.min(sheet.frozenRows - 1, sheet.rowCount - 1)
+          : -1;
+      final frozenLastCol = sheet.frozenCols > 0
+          ? math.min(sheet.frozenCols - 1, sheet.colCount - 1)
+          : -1;
       if (frozenLastRow >= 0) {
-        _paintCells(canvas, sheet, metrics, 0, frozenLastRow, firstCol, lastCol, xOf, yFrozen, zoom, frozenPass: true);
+        _paintCells(canvas, sheet, metrics, 0, frozenLastRow, firstCol, lastCol,
+            xOf, yFrozen, zoom,
+            frozenPass: true);
       }
       if (frozenLastCol >= 0) {
-        _paintCells(canvas, sheet, metrics, firstRow, lastRow, 0, frozenLastCol, xFrozen, yOf, zoom, frozenPass: true);
+        _paintCells(canvas, sheet, metrics, firstRow, lastRow, 0, frozenLastCol,
+            xFrozen, yOf, zoom,
+            frozenPass: true);
       }
       if (frozenLastRow >= 0 && frozenLastCol >= 0) {
-        _paintCells(canvas, sheet, metrics, 0, frozenLastRow, 0, frozenLastCol, xFrozen, yFrozen, zoom, frozenPass: true);
+        _paintCells(canvas, sheet, metrics, 0, frozenLastRow, 0, frozenLastCol,
+            xFrozen, yFrozen, zoom,
+            frozenPass: true);
       }
       final freezeLine = Paint()
         ..color = const Color(0xFF9AA6B8)
@@ -80,7 +96,8 @@ class SheetGridPainter extends CustomPainter {
     _paintSelection(canvas, sheet, metrics, xOf, yOf, size, zoom);
     canvas.restore();
 
-    _paintHeaders(canvas, sheet, metrics, size, firstCol, lastCol, firstRow, lastRow, zoom);
+    _paintHeaders(canvas, sheet, metrics, size, firstCol, lastCol, firstRow,
+        lastRow, zoom);
     _paintCorner(canvas, headerW, headerH);
     _paintScrollbars(canvas, sheet, metrics, size);
   }
@@ -106,15 +123,18 @@ class SheetGridPainter extends CustomPainter {
       if (row >= sheet.rowCount) break;
       final top = yOf(row);
       final height = metrics.rowHeight(sheet, row);
-      if (!frozenPass && sheet.frozenRows > 0 && row < sheet.frozenRows) continue;
+      if (!frozenPass && sheet.frozenRows > 0 && row < sheet.frozenRows)
+        continue;
       for (var col = math.max(0, firstCol); col <= lastCol; col++) {
         if (col >= sheet.colCount) break;
-        if (!frozenPass && sheet.frozenCols > 0 && col < sheet.frozenCols) continue;
+        if (!frozenPass && sheet.frozenCols > 0 && col < sheet.frozenCols)
+          continue;
 
         final left = xOf(col);
         final width = metrics.colWidth(sheet, col);
         final rect = Rect.fromLTWH(left, top, width, height);
-        if (rect.right < metrics.headerWidth || rect.bottom < metrics.headerHeight) continue;
+        if (rect.right < metrics.headerWidth ||
+            rect.bottom < metrics.headerHeight) continue;
 
         final merge = sheet.mergeAt(col, row);
         if (merge != null && (merge.col1 != col || merge.row1 != row)) continue;
@@ -139,18 +159,26 @@ class SheetGridPainter extends CustomPainter {
         }
 
         if (showGridlines) {
-          canvas.drawLine(Offset(cellRect.left, cellRect.bottom), Offset(cellRect.right, cellRect.bottom), gridPaint);
-          canvas.drawLine(Offset(cellRect.right, cellRect.top), Offset(cellRect.right, cellRect.bottom), gridPaint);
+          canvas.drawLine(Offset(cellRect.left, cellRect.bottom),
+              Offset(cellRect.right, cellRect.bottom), gridPaint);
+          canvas.drawLine(Offset(cellRect.right, cellRect.top),
+              Offset(cellRect.right, cellRect.bottom), gridPaint);
         }
 
         if (style.hasBorder) {
           final borderPaint = Paint()
             ..color = Color(style.borderColor ?? 0xFF8A94A6)
             ..strokeWidth = 1.2;
-          if (style.borderFlags & 1 != 0) canvas.drawLine(cellRect.topLeft, cellRect.topRight, borderPaint);
-          if (style.borderFlags & 2 != 0) canvas.drawLine(cellRect.topRight, cellRect.bottomRight, borderPaint);
-          if (style.borderFlags & 4 != 0) canvas.drawLine(cellRect.bottomLeft, cellRect.bottomRight, borderPaint);
-          if (style.borderFlags & 8 != 0) canvas.drawLine(cellRect.topLeft, cellRect.bottomLeft, borderPaint);
+          if (style.borderFlags & 1 != 0)
+            canvas.drawLine(cellRect.topLeft, cellRect.topRight, borderPaint);
+          if (style.borderFlags & 2 != 0)
+            canvas.drawLine(
+                cellRect.topRight, cellRect.bottomRight, borderPaint);
+          if (style.borderFlags & 4 != 0)
+            canvas.drawLine(
+                cellRect.bottomLeft, cellRect.bottomRight, borderPaint);
+          if (style.borderFlags & 8 != 0)
+            canvas.drawLine(cellRect.topLeft, cellRect.bottomLeft, borderPaint);
         }
 
         if (cell == null || cell.text.isEmpty) continue;
@@ -159,7 +187,8 @@ class SheetGridPainter extends CustomPainter {
     }
   }
 
-  void _paintCellText(Canvas canvas, Cell cell, CellStyle style, Rect rect, double zoom) {
+  void _paintCellText(
+      Canvas canvas, Cell cell, CellStyle style, Rect rect, double zoom) {
     final text = formatCellValue(cell);
     if (text.isEmpty) return;
     final isNumber = cell.value is num;
@@ -179,16 +208,27 @@ class SheetGridPainter extends CustomPainter {
           color: Color(style.color ?? 0xFF1F2329),
           fontWeight: style.bold ? FontWeight.w700 : FontWeight.w400,
           fontStyle: style.italic ? FontStyle.italic : FontStyle.normal,
-          decoration: decorations.isEmpty ? TextDecoration.none : TextDecoration.combine(decorations),
+          decoration: decorations.isEmpty
+              ? TextDecoration.none
+              : TextDecoration.combine(decorations),
           fontFamily: style.fontFamily,
-          fontFamilyFallback: const ['Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', 'Noto Sans CJK SC'],
+          fontFamilyFallback: style.fontFamily == null
+              ? Wps.uiFontFallback
+              : const [
+                  'Microsoft YaHei',
+                  'PingFang SC',
+                  'Noto Sans SC',
+                  'Noto Sans CJK SC'
+                ],
           height: 1.2,
         ),
       ),
       textDirection: TextDirection.ltr,
       maxLines: 1,
       ellipsis: '…',
-      textAlign: align == 1 ? TextAlign.center : (align == 2 ? TextAlign.right : TextAlign.left),
+      textAlign: align == 1
+          ? TextAlign.center
+          : (align == 2 ? TextAlign.right : TextAlign.left),
     );
     final padding = 6 * zoom;
     painter.layout(maxWidth: math.max(4, rect.width - padding * 2));
@@ -231,7 +271,8 @@ class SheetGridPainter extends CustomPainter {
       metrics.colWidth(sheet, controller.activeCol),
       metrics.rowHeight(sheet, controller.activeRow),
     );
-    final activeCell = sheet.cellOrNull(controller.activeCol, controller.activeRow);
+    final activeCell =
+        sheet.cellOrNull(controller.activeCol, controller.activeRow);
     final activeFill = activeCell?.style.fill;
     if (activeFill == null) {
       canvas.drawRect(activeRect, Paint()..color = Colors.white);
@@ -246,19 +287,24 @@ class SheetGridPainter extends CustomPainter {
       ..strokeWidth = 1.6;
     canvas.drawRect(selRect.deflate(0.8), borderPaint);
     if (!sel.isSingle) {
-      canvas.drawRect(activeRect.deflate(0.8), Paint()
-        ..color = const Color(0x661B6FF3)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1);
+      canvas.drawRect(
+          activeRect.deflate(0.8),
+          Paint()
+            ..color = const Color(0x661B6FF3)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1);
     }
 
     // Fill handle
-    final handle = Rect.fromCenter(center: Offset(right, bottom), width: 7 * zoom, height: 7 * zoom);
+    final handle = Rect.fromCenter(
+        center: Offset(right, bottom), width: 7 * zoom, height: 7 * zoom);
     canvas.drawRect(handle, Paint()..color = Wps.primary);
-    canvas.drawRect(handle, Paint()
-      ..color = Colors.white
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1);
+    canvas.drawRect(
+        handle,
+        Paint()
+          ..color = Colors.white
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1);
   }
 
   void _paintHeaders(
@@ -278,62 +324,85 @@ class SheetGridPainter extends CustomPainter {
 
     canvas.save();
     canvas.clipRect(Rect.fromLTWH(0, 0, size.width, headerH));
-    canvas.drawRect(Rect.fromLTWH(0, 0, size.width, headerH), Paint()..color = _headerBg);
+    canvas.drawRect(
+        Rect.fromLTWH(0, 0, size.width, headerH), Paint()..color = _headerBg);
     for (var col = firstCol; col <= lastCol; col++) {
       if (col >= sheet.colCount) break;
-      final x = headerW + metrics.colLeft(sheet, col) - headerW - controller.scrollX;
+      final x =
+          headerW + metrics.colLeft(sheet, col) - headerW - controller.scrollX;
       final w = metrics.colWidth(sheet, col);
       if (x + w < headerW) continue;
       final inSelection = col >= sel.minCol && col <= sel.maxCol;
       if (inSelection) {
-        canvas.drawRect(Rect.fromLTWH(x, 0, w, headerH), Paint()..color = _headerActiveBg);
+        canvas.drawRect(
+            Rect.fromLTWH(x, 0, w, headerH), Paint()..color = _headerActiveBg);
       }
-      canvas.drawLine(Offset(x + w, 0), Offset(x + w, headerH), Paint()..color = _headerLine);
-      _paintHeaderText(canvas, CellRef.columnName(col), Rect.fromLTWH(x, 0, w, headerH), zoom, inSelection);
+      canvas.drawLine(Offset(x + w, 0), Offset(x + w, headerH),
+          Paint()..color = _headerLine);
+      _paintHeaderText(canvas, CellRef.columnName(col),
+          Rect.fromLTWH(x, 0, w, headerH), zoom, inSelection);
     }
     if (sheet.frozenCols > 0) {
-      for (var col = 0; col < math.min(sheet.frozenCols, sheet.colCount); col++) {
+      for (var col = 0;
+          col < math.min(sheet.frozenCols, sheet.colCount);
+          col++) {
         final x = headerW + metrics.colLeft(sheet, col) - headerW;
         final w = metrics.colWidth(sheet, col);
         final inSelection = col >= sel.minCol && col <= sel.maxCol;
-        canvas.drawRect(Rect.fromLTWH(x, 0, w, headerH), Paint()..color = inSelection ? _headerActiveBg : _headerBg);
-        canvas.drawLine(Offset(x + w, 0), Offset(x + w, headerH), Paint()..color = _headerLine);
-        _paintHeaderText(canvas, CellRef.columnName(col), Rect.fromLTWH(x, 0, w, headerH), zoom, inSelection);
+        canvas.drawRect(Rect.fromLTWH(x, 0, w, headerH),
+            Paint()..color = inSelection ? _headerActiveBg : _headerBg);
+        canvas.drawLine(Offset(x + w, 0), Offset(x + w, headerH),
+            Paint()..color = _headerLine);
+        _paintHeaderText(canvas, CellRef.columnName(col),
+            Rect.fromLTWH(x, 0, w, headerH), zoom, inSelection);
       }
     }
-    canvas.drawLine(Offset(0, headerH - 0.5), Offset(size.width, headerH - 0.5), Paint()..color = _headerLine);
+    canvas.drawLine(Offset(0, headerH - 0.5), Offset(size.width, headerH - 0.5),
+        Paint()..color = _headerLine);
     canvas.restore();
 
     canvas.save();
     canvas.clipRect(Rect.fromLTWH(0, 0, headerW, size.height));
-    canvas.drawRect(Rect.fromLTWH(0, 0, headerW, size.height), Paint()..color = _headerBg);
+    canvas.drawRect(
+        Rect.fromLTWH(0, 0, headerW, size.height), Paint()..color = _headerBg);
     for (var row = firstRow; row <= lastRow; row++) {
       if (row >= sheet.rowCount) break;
-      final y = headerH + metrics.rowTop(sheet, row) - headerH - controller.scrollY;
+      final y =
+          headerH + metrics.rowTop(sheet, row) - headerH - controller.scrollY;
       final h = metrics.rowHeight(sheet, row);
       if (y + h < headerH) continue;
       final inSelection = row >= sel.minRow && row <= sel.maxRow;
       if (inSelection) {
-        canvas.drawRect(Rect.fromLTWH(0, y, headerW, h), Paint()..color = _headerActiveBg);
+        canvas.drawRect(
+            Rect.fromLTWH(0, y, headerW, h), Paint()..color = _headerActiveBg);
       }
-      canvas.drawLine(Offset(0, y + h), Offset(headerW, y + h), Paint()..color = _headerLine);
-      _paintHeaderText(canvas, '${row + 1}', Rect.fromLTWH(0, y, headerW, h), zoom, inSelection);
+      canvas.drawLine(Offset(0, y + h), Offset(headerW, y + h),
+          Paint()..color = _headerLine);
+      _paintHeaderText(canvas, '${row + 1}', Rect.fromLTWH(0, y, headerW, h),
+          zoom, inSelection);
     }
     if (sheet.frozenRows > 0) {
-      for (var row = 0; row < math.min(sheet.frozenRows, sheet.rowCount); row++) {
+      for (var row = 0;
+          row < math.min(sheet.frozenRows, sheet.rowCount);
+          row++) {
         final y = headerH + metrics.rowTop(sheet, row) - headerH;
         final h = metrics.rowHeight(sheet, row);
         final inSelection = row >= sel.minRow && row <= sel.maxRow;
-        canvas.drawRect(Rect.fromLTWH(0, y, headerW, h), Paint()..color = inSelection ? _headerActiveBg : _headerBg);
-        canvas.drawLine(Offset(0, y + h), Offset(headerW, y + h), Paint()..color = _headerLine);
-        _paintHeaderText(canvas, '${row + 1}', Rect.fromLTWH(0, y, headerW, h), zoom, inSelection);
+        canvas.drawRect(Rect.fromLTWH(0, y, headerW, h),
+            Paint()..color = inSelection ? _headerActiveBg : _headerBg);
+        canvas.drawLine(Offset(0, y + h), Offset(headerW, y + h),
+            Paint()..color = _headerLine);
+        _paintHeaderText(canvas, '${row + 1}', Rect.fromLTWH(0, y, headerW, h),
+            zoom, inSelection);
       }
     }
-    canvas.drawLine(Offset(headerW - 0.5, 0), Offset(headerW - 0.5, size.height), Paint()..color = _headerLine);
+    canvas.drawLine(Offset(headerW - 0.5, 0),
+        Offset(headerW - 0.5, size.height), Paint()..color = _headerLine);
     canvas.restore();
   }
 
-  void _paintHeaderText(Canvas canvas, String text, Rect rect, double zoom, bool active) {
+  void _paintHeaderText(
+      Canvas canvas, String text, Rect rect, double zoom, bool active) {
     final painter = TextPainter(
       text: TextSpan(
         text: text,
@@ -341,22 +410,26 @@ class SheetGridPainter extends CustomPainter {
           fontSize: 10.5 * zoom,
           color: active ? Wps.primary : Wps.textSecondary,
           fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-          fontFamilyFallback: const ['Microsoft YaHei', 'Noto Sans SC'],
+          fontFamily: Wps.uiFont,
+          fontFamilyFallback: Wps.uiFontFallback,
         ),
       ),
       textDirection: TextDirection.ltr,
     )..layout(maxWidth: rect.width);
     painter.paint(
       canvas,
-      Offset(rect.center.dx - painter.width / 2, rect.center.dy - painter.height / 2),
+      Offset(rect.center.dx - painter.width / 2,
+          rect.center.dy - painter.height / 2),
     );
   }
 
   void _paintCorner(Canvas canvas, double headerW, double headerH) {
     final rect = Rect.fromLTWH(0, 0, headerW, headerH);
     canvas.drawRect(rect, Paint()..color = const Color(0xFFEFF2F6));
-    canvas.drawLine(Offset(headerW - 0.5, 0), Offset(headerW - 0.5, headerH), Paint()..color = _headerLine);
-    canvas.drawLine(Offset(0, headerH - 0.5), Offset(headerW, headerH - 0.5), Paint()..color = _headerLine);
+    canvas.drawLine(Offset(headerW - 0.5, 0), Offset(headerW - 0.5, headerH),
+        Paint()..color = _headerLine);
+    canvas.drawLine(Offset(0, headerH - 0.5), Offset(headerW, headerH - 0.5),
+        Paint()..color = _headerLine);
     final path = Path()
       ..moveTo(headerW - 12, headerH - 6)
       ..lineTo(headerW - 6, headerH - 6)
@@ -365,9 +438,12 @@ class SheetGridPainter extends CustomPainter {
     canvas.drawPath(path, Paint()..color = const Color(0xFFB4BECA));
   }
 
-  void _paintScrollbars(Canvas canvas, Sheet sheet, GridMetrics metrics, Size size) {
-    final contentWidth = metrics.colLeft(sheet, sheet.colCount) - metrics.headerWidth;
-    final contentHeight = metrics.rowTop(sheet, sheet.rowCount) - metrics.headerHeight;
+  void _paintScrollbars(
+      Canvas canvas, Sheet sheet, GridMetrics metrics, Size size) {
+    final contentWidth =
+        metrics.colLeft(sheet, sheet.colCount) - metrics.headerWidth;
+    final contentHeight =
+        metrics.rowTop(sheet, sheet.rowCount) - metrics.headerHeight;
     final viewW = size.width - metrics.headerWidth;
     final viewH = size.height - metrics.headerHeight;
 
@@ -375,7 +451,10 @@ class SheetGridPainter extends CustomPainter {
       final trackH = viewH;
       final thumbH = math.max(28.0, trackH * viewH / contentHeight);
       final maxScroll = contentHeight - viewH;
-      final top = metrics.headerHeight + (maxScroll <= 0 ? 0 : controller.scrollY / maxScroll * (trackH - thumbH));
+      final top = metrics.headerHeight +
+          (maxScroll <= 0
+              ? 0
+              : controller.scrollY / maxScroll * (trackH - thumbH));
       final rect = RRect.fromRectAndRadius(
         Rect.fromLTWH(size.width - 7, top, 5, thumbH),
         const Radius.circular(3),
@@ -386,7 +465,10 @@ class SheetGridPainter extends CustomPainter {
       final trackW = viewW;
       final thumbW = math.max(28.0, trackW * viewW / contentWidth);
       final maxScroll = contentWidth - viewW;
-      final left = metrics.headerWidth + (maxScroll <= 0 ? 0 : controller.scrollX / maxScroll * (trackW - thumbW));
+      final left = metrics.headerWidth +
+          (maxScroll <= 0
+              ? 0
+              : controller.scrollX / maxScroll * (trackW - thumbW));
       final rect = RRect.fromRectAndRadius(
         Rect.fromLTWH(left, size.height - 7, thumbW, 5),
         const Radius.circular(3),
