@@ -147,7 +147,7 @@ Regular 400 / Medium 500 / Bold 700），因此 Web、Windows、Android、Linux 
 新建文字文档仍是宋体、演示仍是微软雅黑，避免导出的 docx / pptx 因缺字体而在 Word 里变样。
 
 三个字重合计 23.6 MB，是产物体积的主要增长项：Web 构建产物 7.5 MB → 45 MB，APK 19.6 MB → 36.3 MB，
-Windows 原生 zip 26.9 MB，Linux 25.4 MB，macOS 35.6 MB，iOS 38.3 MB，HarmonyOS HAP 41.8 MB。
+Windows 原生 zip 26.9 MB，Linux 25.4 MB，macOS 35.7 MB，iOS 38.3 MB，HarmonyOS HAP 41.8 MB。
 布局上的代价只有两处需要留意：功能区在 1280 px 宽度下仍不换行；窄屏（< 620 px）的
 标签栏和状态栏按原规则隐藏次要元素后没有出现溢出。
 
