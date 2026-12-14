@@ -140,8 +140,8 @@ jobs:
           name: windows
           path: dist/folio-office-${{ env.VERSION }}-windows-x64.zip
 
-  macos:
-    name: macOS
+  apple:
+    name: macOS / iOS
     needs: check
     runs-on: macos-15
     steps:
@@ -152,38 +152,29 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - run: flutter build macos --release
-      - run: |
+      - name: 构建 macOS
+        run: flutter build macos --release
+      - name: 打包 macOS
+        run: |
           mkdir -p dist
           APP="$(find build/macos/Build/Products/Release -maxdepth 1 -name '*.app' | head -1)"
           echo "app: $APP"
           ditto -c -k --sequesterRsrc --keepParent "$APP" "dist/folio-office-${VERSION}-macos.zip"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: macos
-          path: dist/folio-office-${{ env.VERSION }}-macos.zip
-
-  ios:
-    name: iOS
-    needs: check
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: 3.7.12
-          channel: stable
-          cache: true
-      - run: flutter pub get
-      - run: flutter build ios --release --no-codesign
-      - run: |
-          mkdir -p dist Payload
+      - name: 构建 iOS（未签名）
+        run: flutter build ios --release --no-codesign
+      - name: 打包 iOS ipa（未签名）
+        run: |
+          mkdir -p dist
+          rm -rf Payload
+          mkdir -p Payload
           cp -R build/ios/iphoneos/Runner.app Payload/
           zip -qry "dist/folio-office-${VERSION}-ios-unsigned.ipa" Payload
       - uses: actions/upload-artifact@v4
         with:
-          name: ios
-          path: dist/folio-office-${{ env.VERSION }}-ios-unsigned.ipa
+          name: apple
+          path: |
+            dist/folio-office-${{ env.VERSION }}-macos.zip
+            dist/folio-office-${{ env.VERSION }}-ios-unsigned.ipa
 
   harmonyos:
     name: HarmonyOS
@@ -242,7 +233,7 @@ jobs:
 
   publish:
     name: 发布到 GitHub Release
-    needs: [web, android, linux, windows, macos, ios, harmonyos]
+    needs: [web, android, linux, windows, apple, harmonyos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
