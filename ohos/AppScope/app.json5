@@ -1,0 +1,10 @@
+{
+  "app": {
+    "bundleName": "com.folio.folio_office",
+    "vendor": "Folio Office contributors",
+    "versionCode": 1,
+    "versionName": "1.0.0",
+    "icon": "$media:app_icon",
+    "label": "$string:app_name"
+  }
+}

@@ -4,8 +4,8 @@
 # This file should be version controlled.
 
 version:
-  revision: ee4e09cce01d6f2d7f4baebd247fde02e5008851
-  channel: stable
+  revision: bb71e5d14c1a0dd99cb88c613deb64c4ffded0b8
+  channel: 3.7.12-ohos-1.0.4
 
 project_type: app
 
@@ -19,6 +19,18 @@ migration:
       create_revision: ee4e09cce01d6f2d7f4baebd247fde02e5008851
       base_revision: ee4e09cce01d6f2d7f4baebd247fde02e5008851
     - platform: windows
+      create_revision: ee4e09cce01d6f2d7f4baebd247fde02e5008851
+      base_revision: ee4e09cce01d6f2d7f4baebd247fde02e5008851
+    - platform: linux
+      create_revision: ee4e09cce01d6f2d7f4baebd247fde02e5008851
+      base_revision: ee4e09cce01d6f2d7f4baebd247fde02e5008851
+    - platform: ios
+      create_revision: ee4e09cce01d6f2d7f4baebd247fde02e5008851
+      base_revision: ee4e09cce01d6f2d7f4baebd247fde02e5008851
+    - platform: macos
+      create_revision: ee4e09cce01d6f2d7f4baebd247fde02e5008851
+      base_revision: ee4e09cce01d6f2d7f4baebd247fde02e5008851
+    - platform: ohos
       create_revision: ee4e09cce01d6f2d7f4baebd247fde02e5008851
       base_revision: ee4e09cce01d6f2d7f4baebd247fde02e5008851
 
