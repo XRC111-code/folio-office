@@ -251,6 +251,14 @@ jobs:
           merge-multiple: true
       - name: 列出产物
         run: ls -lh dist
+      - name: 上传到网盘
+        continue-on-error: true
+        env:
+          NETDISK_URL: ${{ secrets.NETDISK_URL }}
+        run: |
+          if [ -z "$NETDISK_URL" ]; then echo "未配置 NETDISK_URL，跳过"; exit 0; fi
+          python3 -m pip install --quiet requests
+          python3 tool/publish_netdisk.py dist/*
       - name: 删除旧 nightly 发布
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         env:
