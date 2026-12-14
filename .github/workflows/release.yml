@@ -111,9 +111,13 @@ jobs:
   windows:
     name: Windows
     needs: check
-    runs-on: windows-latest
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
+      - name: 诊断 Visual Studio
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -format json -products * -utf8 -latest | Out-String | Write-Host
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: 3.7.12
