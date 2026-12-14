@@ -82,43 +82,48 @@ lib/
 过滤器通过 `OfficeFilter.match()` 打分（扩展名 40 分、内容族 60 分）选择实现，
 新增格式只需实现 `OfficeFilter` 并注册到 `registerBuiltinFilters()`。
 
-## 运行
+## 运行与构建
 
-环境要求：**Flutter 3.0.0（Dart 2.17）**，桌面端需要对应的平台工具链，Android 需要 JDK 17 + Android SDK 31。
+使用 **Flutter 3.7.12（Dart 2.19）**。`pubspec.yaml` 的 SDK 约束保持 `>=2.17.0 <3.0.0`，
+所以不使用 Dart 3 的 Flutter 版本；鸿蒙构建也使用同代的 OpenHarmony Flutter 分支。
+所有平台共用同一份 Flutter 原生代码（自绘表格、分页文字排版、幻灯片画布），
+桌面端分别是 C++（Windows）、GTK（Linux）、Cocoa（macOS）runner，**没有 WebView / Electron 外壳**。
 
-```bash
-flutter pub get
+| 平台 | 构建命令 | 产物 |
+| --- | --- | --- |
+| Web | `flutter build web --release` | `build/web/` |
+| Android | `flutter build apk --release` | `build/app/outputs/flutter-apk/app-release.apk` |
+| Linux | `flutter build linux --release` | `build/linux/x64/release/bundle/` |
+| Windows | `flutter build windows --release` | `build/windows/runner/Release/`（`FolioOffice.exe`、`flutter_windows.dll`、`data/`） |
+| macOS | `flutter build macos --release` | `build/macos/Build/Products/Release/folio_office.app` |
+| iOS | `flutter build ios --release --no-codesign` | `build/ios/iphoneos/Runner.app` |
+| HarmonyOS | `flutter build hap --release` | `ohos/entry/build/default/outputs/default/entry-default-unsigned.hap` |
 
-# Web
-flutter run -d chrome
-flutter build web --release
+- **Android**：JDK 17、Android SDK Platform 33、Build-Tools 33.0.2。包名 `com.folio.office`，
+  minSdk 16，targetSdk 31。打开与保存走系统文档选择器（`ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT`），
+  不申请存储权限。
+- **Windows**：`windows/` 是完整的 Flutter 原生桌面工程（Visual Studio 2022 +「使用 C++ 的桌面开发」），
+  产物目录解压即用、不是安装程序。CI 里用 `windows-2022` runner 构建并打成 zip。
+- **Linux**：需要 `ninja-build`、`libgtk-3-dev` 与对应编译器的 C++ 运行库。
+- **macOS / iOS**：产物未签名（ad-hoc / `--no-codesign`），在本机首次运行需要在
+  「系统设置 → 隐私与安全性」放行；iOS 安装到真机需要自备开发者证书重签。
+- **HarmonyOS**：需要 [OpenHarmony 版 Flutter SDK](https://gitee.com/openharmony-sig/flutter_flutter)
+  `3.7.12-ohos` 分支、HarmonyOS Command Line Tools（5.0.5.200，SDK API 13）与 JDK 17。
+  `flutter build hap --release` 产出的是未签名 HAP：用 DevEco Studio 打开 `ohos/` 工程勾选自动签名后可装到设备，
+  正式签名需要华为开发者证书，无法在 CI 中完成。
 
-# Linux 桌面
-flutter run -d linux
+## 自动化构建与发布
 
-# Android
-flutter build apk --release
-```
+`.github/workflows/release.yml` 在 push `main`、推送 `v*` 标签或手动触发时，并行构建 7 个平台
+（Web / Android / Linux / Windows / macOS / iOS / HarmonyOS），全部成功后自动发布到 GitHub Releases：
 
-Android 构建要求 JDK 17、Android SDK Platform 31 与 Build-Tools 30.0.3，
-产物为 `build/app/outputs/flutter-apk/app-release.apk`（通用包，含 arm64-v8a / armeabi-v7a / x86_64）。
-包名 `com.folio.office`，minSdk 16，targetSdk 31。打开与保存走系统文档选择器
-（`ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT`），不申请存储权限。
+- push `main` → 更新 `nightly` 预发布，覆盖全部 7 个产物；
+- 推送 `v1.0.0` 形式的标签 → 发布对应正式版本（版本号取自 workflow 的 `VERSION`，与 `pubspec.yaml` 保持一致）。
 
-### Windows
+各平台产物命名：`folio-office-1.0.0-{android.apk, web.zip, linux-x64.tar.gz, windows-x64.zip, macos.zip, ios-unsigned.ipa, harmonyos-arm64-unsigned.hap}`。
+最新产物见 [Releases](https://github.com/XRC111-code/folio-office/releases)。
 
-`windows/` 是完整的 Flutter 原生 Windows 工程（C++ runner + Flutter 引擎），
-不是 WebView / Electron 外壳。在 Windows 上（Visual Studio 2019+，含「使用 C++ 的桌面开发」）执行：
-
-```bash
-flutter build windows --release
-# 产物：build/windows/x64/runner/Release/（FolioOffice.exe、flutter_windows.dll、data/）
-```
-
-仓库 CI 的 `windows` 任务会在 `windows-latest` 上自动构建原生版，并把
-`Release/` 目录打成免安装的便携 zip（解压即用，非安装程序）。Flutter 不支持从
-Linux / macOS 交叉编译 Windows 目标，所以本地开发机若不是 Windows 就交给 CI 出包。
-
+`.github/workflows/ci.yml` 在 push / PR 上运行 `flutter analyze` 与 `flutter test`。
 
 ## 测试
 
@@ -141,7 +146,8 @@ Regular 400 / Medium 500 / Bold 700），因此 Web、Windows、Android、Linux 
 表头绘制都从这里取族名，改字体只需要动这两个常量。文档内容字体与界面字体相互独立——
 新建文字文档仍是宋体、演示仍是微软雅黑，避免导出的 docx / pptx 因缺字体而在 Word 里变样。
 
-三个字重合计 23.6 MB，是产物体积的主要增长项：Web 产物 7.5 MB → 44 MB，APK 19.6 MB → 35.6 MB，Windows 包 104 MB → 120 MB。
+三个字重合计 23.6 MB，是产物体积的主要增长项：Web 构建产物 7.5 MB → 45 MB，APK 19.6 MB → 36.3 MB，
+Windows 原生 zip 26.9 MB，Linux 25.4 MB，macOS 35.6 MB，iOS 38.3 MB，HarmonyOS HAP 41.8 MB。
 布局上的代价只有两处需要留意：功能区在 1280 px 宽度下仍不换行；窄屏（< 620 px）的
 标签栏和状态栏按原规则隐藏次要元素后没有出现溢出。
 
@@ -167,8 +173,9 @@ Regular 400 / Medium 500 / Bold 700），因此 Web、Windows、Android、Linux 
 
 ## 目录之外
 
-- `windows/`：Flutter 原生 Windows runner（窗口标题、初始尺寸 1440×900、图标与版本资源）。
-- `.github/workflows/ci.yml`：Linux 上跑 `analyze` / `test` / `build web`；Windows runner 上跑原生 `build windows`。
+- `windows/`、`linux/`、`macos/`、`ios/`、`ohos/`：各平台原生 runner 工程（窗口标题、初始尺寸、图标与权限配置）。
+- `.github/workflows/ci.yml`：push / PR 上的静态检查与单元测试。
+- `.github/workflows/release.yml`：七平台并行构建，自动发布 GitHub Release（`main` → `nightly`，`v*` 标签 → 正式版）。
 
 ## 许可证
 
