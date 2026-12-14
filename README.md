@@ -107,21 +107,17 @@ Android 构建要求 JDK 17、Android SDK Platform 31 与 Build-Tools 30.0.3，
 
 ### Windows
 
-Flutter 不支持从 Linux/macOS 交叉编译 Windows 桌面程序。原生版本请在 Windows 上
-（Visual Studio 2019+，含「使用 C++ 的桌面开发」）执行：
+`windows/` 是完整的 Flutter 原生 Windows 工程（C++ runner + Flutter 引擎），
+不是 WebView / Electron 外壳。在 Windows 上（Visual Studio 2019+，含「使用 C++ 的桌面开发」）执行：
 
 ```bash
-flutter create --platforms=windows .
 flutter build windows --release
+# 产物：build/windows/x64/runner/Release/（FolioOffice.exe、flutter_windows.dll、data/）
 ```
 
-没有 Windows 机器时，可以用 `packaging/windows-electron/` 里的脚本，
-把同一份 Web 产物封装成免安装的 Windows 便携版 zip（Electron 外壳，功能与 Web 版一致）：
-
-```bash
-bash packaging/windows-electron/build.sh 1.0.0
-# 产物：dist/folio-office-windows-x64-1.0.0.zip
-```
+仓库 CI 的 `windows` 任务会在 `windows-latest` 上自动构建原生版，并把
+`Release/` 目录打成免安装的便携 zip（解压即用，非安装程序）。Flutter 不支持从
+Linux / macOS 交叉编译 Windows 目标，所以本地开发机若不是 Windows 就交给 CI 出包。
 
 
 ## 测试
@@ -171,8 +167,8 @@ Regular 400 / Medium 500 / Bold 700），因此 Web、Windows、Android、Linux 
 
 ## 目录之外
 
-- `packaging/windows-electron/`：Windows 便携版封装脚本（Electron 外壳）。
-- `.github/workflows/ci.yml`：Linux 上跑 `analyze` / `test` / `build web`。
+- `windows/`：Flutter 原生 Windows runner（窗口标题、初始尺寸 1440×900、图标与版本资源）。
+- `.github/workflows/ci.yml`：Linux 上跑 `analyze` / `test` / `build web`；Windows runner 上跑原生 `build windows`。
 
 ## 许可证
 
