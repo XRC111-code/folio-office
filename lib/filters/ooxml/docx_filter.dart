@@ -75,7 +75,7 @@ class DocxFilter extends OfficeFilter {
             doc.blocks.add(_readTable(child));
             break;
           case 'sectPr':
-            _readSection(child, doc);
+            _readSection(child, doc, pkg, rels);
             break;
           default:
             break;
@@ -90,7 +90,45 @@ class DocxFilter extends OfficeFilter {
   _DocxStyles _readStyles(OoxmlPackage pkg) {
     final result = _DocxStyles();
     final styles = pkg.readXml('word/styles.xml');
+    // Theme fonts (major/minor latin + east asian).
+    final theme = pkg.readXml('word/theme/theme1.xml');
+    if (theme != null) {
+      for (final tag in ['majorFont', 'minorFont']) {
+        final el = _firstLocal(theme.rootElement, tag);
+        if (el == null) continue;
+        final latin = _childLocal(el, 'latin');
+        final ea = _childLocal(el, 'ea');
+        final l = latin == null ? null : _attrVal(latin, 'typeface');
+        final e = ea == null ? null : _attrVal(ea, 'typeface');
+        if (tag == 'majorFont') {
+          result.majorLatin = l;
+          result.majorEa = e;
+        } else {
+          result.minorLatin = l;
+          result.minorEa = e;
+        }
+      }
+    }
     if (styles != null) {
+      final defaults = _childLocal(styles.rootElement, 'docDefaults');
+      if (defaults != null) {
+        final rPrDefault = _childLocal(defaults, 'rPrDefault');
+        final rPr = rPrDefault == null ? null : _childLocal(rPrDefault, 'rPr');
+        if (rPr != null) result.defaultRun = _readCharFormat(rPr, result);
+        final pPrDefault = _childLocal(defaults, 'pPrDefault');
+        final pPr = pPrDefault == null ? null : _childLocal(pPrDefault, 'pPr');
+        if (pPr != null) {
+          final spacing = _childLocal(pPr, 'spacing');
+          if (spacing != null) {
+            final before = double.tryParse(_attrVal(spacing, 'before') ?? '');
+            final after = double.tryParse(_attrVal(spacing, 'after') ?? '');
+            final line = double.tryParse(_attrVal(spacing, 'line') ?? '');
+            if (before != null) result.defaultSpaceBefore = before / 20;
+            if (after != null) result.defaultSpaceAfter = after / 20;
+            if (line != null && line > 0) result.defaultLineHeight = line / 240;
+          }
+        }
+      }
       for (final style in styles.rootElement.children.whereType<XmlElement>()) {
         if (style.name.local != 'style') continue;
         final id = _attrVal(style, 'styleId');
@@ -98,12 +136,62 @@ class DocxFilter extends OfficeFilter {
         final nameEl = _childLocal(style, 'name');
         final name = nameEl == null ? id : (_attrVal(nameEl, 'val') ?? id);
         result.names[id] = name;
+        final def = _StyleDef();
+        final basedOn = _childLocal(style, 'basedOn');
+        if (basedOn != null) def.basedOn = _attrVal(basedOn, 'val');
         final pPr = _childLocal(style, 'pPr');
-        final numPr = pPr == null ? null : _childLocal(pPr, 'numPr');
-        if (numPr != null) {
-          final numId = _attrVal(_childLocal(numPr, 'numId') ?? numPr, 'val');
-          if (numId != null) result.styleNumIds[id] = numId;
+        if (pPr != null) {
+          final numPr = _childLocal(pPr, 'numPr');
+          if (numPr != null) {
+            final numId = _attrVal(_childLocal(numPr, 'numId') ?? numPr, 'val');
+            if (numId != null) def.numId = numId;
+            final ilvl = double.tryParse(_attrVal(_childLocal(numPr, 'ilvl') ?? numPr, 'val') ?? '');
+            if (ilvl != null) def.listLevel = ilvl.toInt();
+          }
+          final spacing = _childLocal(pPr, 'spacing');
+          if (spacing != null) {
+            final before = double.tryParse(_attrVal(spacing, 'before') ?? '');
+            final after = double.tryParse(_attrVal(spacing, 'after') ?? '');
+            final line = double.tryParse(_attrVal(spacing, 'line') ?? '');
+            if (before != null) def.spaceBeforePt = before / 20;
+            if (after != null) def.spaceAfterPt = after / 20;
+            if (line != null && line > 0) def.lineHeight = line / 240;
+          }
+          final ind = _childLocal(pPr, 'ind');
+          if (ind != null) {
+            final left = double.tryParse(_attrVal(ind, 'left') ?? _attrVal(ind, 'start') ?? '');
+            final first = double.tryParse(_attrVal(ind, 'firstLine') ?? '');
+            final hanging = double.tryParse(_attrVal(ind, 'hanging') ?? '');
+            if (left != null) def.indentLeftPt = left / 20;
+            if (first != null) def.firstLineIndentPt = first / 20;
+            if (hanging != null) def.firstLineIndentPt = -hanging / 20;
+          }
+          final jc = _childLocal(pPr, 'jc');
+          if (jc != null) {
+            switch (_attrVal(jc, 'val')) {
+              case 'center':
+                def.align = TextAlignKind.center;
+                break;
+              case 'right':
+              case 'end':
+                def.align = TextAlignKind.right;
+                break;
+              case 'both':
+              case 'distribute':
+                def.align = TextAlignKind.justify;
+                break;
+              default:
+                def.align = TextAlignKind.left;
+            }
+          }
+          if (_childLocal(pPr, 'pageBreakBefore') != null) {
+            final v = _attrVal(_childLocal(pPr, 'pageBreakBefore')!, 'val') ?? 'true';
+            def.pageBreakBefore = !(v == '0' || v.toLowerCase() == 'false');
+          }
         }
+        final rPr = _childLocal(style, 'rPr');
+        if (rPr != null) def.run = _readCharFormat(rPr, result);
+        result.defs[id] = def;
       }
     }
     // numbering.xml: numId -> abstractNumId -> per-level numFmt.
@@ -193,24 +281,41 @@ class DocxFilter extends OfficeFilter {
     var headingLevel = 0;
     var numId = '';
     String styleName = '';
+    String? styleId;
     if (pPr != null) {
-      if (_childLocal(pPr, 'pageBreakBefore') != null) {
-        final v = _attrVal(_childLocal(pPr, 'pageBreakBefore')!, 'val') ?? 'true';
-        if (v != '0' && v != 'false') block.pageBreakBefore = true;
-      }
       final pStyle = _childLocal(pPr, 'pStyle');
-      if (pStyle != null) {
-        final id = _attrVal(pStyle, 'val');
-        if (id != null) {
-          final name = styles.names[id] ?? id;
-          styleName = name;
-          numId = styles.styleNumIds[id] ?? '';
-          final match = RegExp(r'(?:heading|标题)\s*([1-3])', caseSensitive: false).firstMatch(name) ??
-              RegExp(r'([1-3])').firstMatch(id);
-          if (match != null && (name.toLowerCase().contains('head') || name.contains('标题') || id.toLowerCase().contains('heading'))) {
-            headingLevel = int.parse(match.group(1)!);
-          }
-        }
+      if (pStyle != null) styleId = _attrVal(pStyle, 'val');
+    }
+    final resolved = styles.resolve(styleId);
+    if (styleId != null) {
+      styleName = styles.names[styleId] ?? styleId;
+      numId = resolved.numId ?? '';
+      final lower = styleName.toLowerCase();
+      final match = RegExp(r'(?:heading|标题)\s*([1-3])', caseSensitive: false).firstMatch(styleName) ??
+          RegExp(r'([1-3])').firstMatch(styleId);
+      if (match != null && (lower.contains('head') || styleName.contains('标题') || styleId.toLowerCase().contains('heading'))) {
+        headingLevel = int.parse(match.group(1)!);
+      } else if (lower == 'title' || styleName == '标题') {
+        headingLevel = 1;
+      }
+    }
+
+    // Style-level paragraph formatting first; direct formatting overrides.
+    block.base = styles.inheritChar(styles.defaultRun, resolved.run);
+    block.spaceBeforePt = resolved.spaceBeforePt ?? styles.defaultSpaceBefore ?? 0;
+    block.spaceAfterPt = resolved.spaceAfterPt ?? styles.defaultSpaceAfter ?? 6;
+    block.lineHeight = resolved.lineHeight ?? styles.defaultLineHeight ?? 1.5;
+    block.align = resolved.align ?? TextAlignKind.left;
+    block.indentLeftPt = resolved.indentLeftPt ?? 0;
+    block.firstLineIndentPt = resolved.firstLineIndentPt ?? 0;
+    block.listLevel = resolved.listLevel ?? 0;
+    block.pageBreakBefore = resolved.pageBreakBefore ?? false;
+
+    if (pPr != null) {
+      final pbb = _childLocal(pPr, 'pageBreakBefore');
+      if (pbb != null) {
+        final v = _attrVal(pbb, 'val') ?? 'true';
+        block.pageBreakBefore = !(v == '0' || v.toLowerCase() == 'false');
       }
       final jc = _childLocal(pPr, 'jc');
       if (jc != null) {
@@ -264,7 +369,7 @@ class DocxFilter extends OfficeFilter {
     for (final node in p.descendants.whereType<XmlElement>()) {
       if (node.name.local == 'r') {
         final rPr = _childLocal(node, 'rPr');
-        final fmt = rPr == null ? CharFormat.empty : _readCharFormat(rPr);
+        final fmt = rPr == null ? CharFormat.empty : _readCharFormat(rPr, styles);
         final start = buffer.length;
         for (final child in node.children.whereType<XmlElement>()) {
           switch (child.name.local) {
@@ -334,9 +439,6 @@ class DocxFilter extends OfficeFilter {
     if (block.base.fontSize == null) {
       block.base = block.base.copyWith(fontSize: _defaultSizeFor(block.type));
     }
-    if (block.type.isHeading) {
-      block.base = block.base.copyWith(bold: true, fontSize: _defaultSizeFor(block.type));
-    }
     return block;
   }
 
@@ -353,7 +455,7 @@ class DocxFilter extends OfficeFilter {
     }
   }
 
-  CharFormat _readCharFormat(XmlElement rPr) {
+  CharFormat _readCharFormat(XmlElement rPr, _DocxStyles styles) {
     bool flag(String name) {
       final el = _childLocal(rPr, name);
       if (el == null) return false;
@@ -361,10 +463,34 @@ class DocxFilter extends OfficeFilter {
       return val != '0' && val.toLowerCase() != 'false' && val.toLowerCase() != 'off';
     }
 
+    String? themeFont(String? key) {
+      switch (key) {
+        case 'majorHAnsi':
+        case 'majorAscii':
+          return styles.majorLatin;
+        case 'majorEastAsia':
+          return (styles.majorEa == null || styles.majorEa!.isEmpty)
+              ? styles.majorLatin
+              : styles.majorEa;
+        case 'minorHAnsi':
+        case 'minorAscii':
+          return styles.minorLatin;
+        case 'minorEastAsia':
+          return (styles.minorEa == null || styles.minorEa!.isEmpty)
+              ? styles.minorLatin
+              : styles.minorEa;
+      }
+      return null;
+    }
+
     final fonts = _childLocal(rPr, 'rFonts');
-    final fontName = fonts == null
-        ? null
-        : (_attrVal(fonts, 'eastAsia') ?? _attrVal(fonts, 'ascii') ?? _attrVal(fonts, 'hAnsi'));
+    String? fontName;
+    if (fonts != null) {
+      fontName = _attrVal(fonts, 'eastAsia') ?? _attrVal(fonts, 'ascii') ?? _attrVal(fonts, 'hAnsi');
+      fontName ??= themeFont(_attrVal(fonts, 'eastAsiaTheme'));
+      fontName ??= themeFont(_attrVal(fonts, 'asciiTheme'));
+      fontName ??= themeFont(_attrVal(fonts, 'hAnsiTheme'));
+    }
     final sz = _childLocal(rPr, 'sz');
     final color = _childLocal(rPr, 'color');
     final colorVal = color == null ? null : _attrVal(color, 'val');
@@ -396,13 +522,41 @@ class DocxFilter extends OfficeFilter {
         if (w != null) colWidths.add(w / 20);
       }
     }
+    var prevGrid = <int, TableCellData>{};
     for (final tr in tbl.children.whereType<XmlElement>()) {
       if (tr.name.local != 'tr') continue;
       final cells = <TableCellData>[];
+      final curGrid = <int, TableCellData>{};
+      var gridCol = 0;
       for (final tc in tr.children.whereType<XmlElement>()) {
         if (tc.name.local != 'tc') continue;
-        final cell = TableCellData();
         final tcPr = _childLocal(tc, 'tcPr');
+        int span = 1;
+        String? vMerge;
+        if (tcPr != null) {
+          final gs = _childLocal(tcPr, 'gridSpan');
+          if (gs != null) span = int.tryParse(_attrVal(gs, 'val') ?? '') ?? 1;
+          final vm = _childLocal(tcPr, 'vMerge');
+          if (vm != null) vMerge = _attrVal(vm, 'val') ?? 'continue';
+        }
+        if (span < 1) span = 1;
+
+        if (vMerge != null && vMerge != 'restart') {
+          final above = prevGrid[gridCol];
+          if (above != null) {
+            above.rowSpan += 1;
+            cells.add(TableCellData(covered: true, colSpan: span));
+            for (var k = 0; k < span; k++) {
+              curGrid[gridCol + k] = above;
+            }
+          } else {
+            cells.add(TableCellData(covered: true, colSpan: span));
+          }
+          gridCol += span;
+          continue;
+        }
+
+        final cell = TableCellData(colSpan: span);
         if (tcPr != null) {
           final shd = _childLocal(tcPr, 'shd');
           final fill = shd == null ? null : _attrVal(shd, 'fill');
@@ -445,8 +599,13 @@ class DocxFilter extends OfficeFilter {
         }
         cell.text = buffer.toString();
         cells.add(cell);
+        for (var k = 0; k < span; k++) {
+          curGrid[gridCol + k] = cell;
+        }
+        gridCol += span;
       }
       rows.add(cells);
+      prevGrid = curGrid;
     }
     return TableBlock(
       id: newBlockId(),
@@ -456,7 +615,45 @@ class DocxFilter extends OfficeFilter {
     );
   }
 
-  void _readSection(XmlElement sectPr, TextDocument doc) {
+  void _readSection(XmlElement sectPr, TextDocument doc, OoxmlPackage pkg, Map<String, String> rels) {
+    // Header / footer references.
+    String? extractText(String partPath, {required bool isFooter}) {
+      final xml = pkg.readXml(partPath);
+      if (xml == null) return null;
+      final parts = <String>[];
+      var hasPageField = false;
+      for (final p in xml.rootElement.descendants.whereType<XmlElement>()) {
+        if (p.name.local != 'p') continue;
+        final buffer = StringBuffer();
+        for (final el in p.descendants.whereType<XmlElement>()) {
+          if (el.name.local == 't') buffer.write(el.innerText);
+          if (el.name.local == 'instrText' && el.innerText.toUpperCase().contains('PAGE')) {
+            hasPageField = true;
+          }
+        }
+        final t = buffer.toString().trim();
+        if (t.isNotEmpty) parts.add(t);
+      }
+      if (isFooter && hasPageField) doc.showPageNumber = true;
+      return parts.join('    ');
+    }
+
+    for (final child in sectPr.children.whereType<XmlElement>()) {
+      if (child.name.local != 'headerReference' && child.name.local != 'footerReference') continue;
+      final rid = _attrVal(child, 'id') ?? _attrVal(child, 'r:id');
+      if (rid == null) continue;
+      final target = rels[rid];
+      if (target == null) continue;
+      final part = target.startsWith('/') ? target.substring(1) : 'word/$target';
+      final text = extractText(part, isFooter: child.name.local == 'footerReference');
+      if (text == null) continue;
+      if (child.name.local == 'headerReference') {
+        if (doc.headerText.isEmpty) doc.headerText = text;
+      } else {
+        if (doc.footerText.isEmpty) doc.footerText = text;
+      }
+    }
+
     final pgSz = _childLocal(sectPr, 'pgSz');
     final pgMar = _childLocal(sectPr, 'pgMar');
     final setup = doc.pageSetup;
@@ -521,9 +718,21 @@ class DocxFilter extends OfficeFilter {
       writer.addDefaultExtension(entry.key, entry.value);
     }
 
+    final hasHeader = doc.headerText.trim().isNotEmpty;
+    final hasFooter = doc.footerText.trim().isNotEmpty;
+    if (hasHeader) {
+      writer.addXmlPart('word/header1.xml', _headerFooterXml(doc.headerText, 'hdr'),
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml');
+    }
+    if (hasFooter) {
+      writer.addXmlPart(
+          'word/footer1.xml',
+          _headerFooterXml(doc.footerText, 'ftr', pageNumber: doc.showPageNumber),
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml');
+    }
     writer.addXmlPart(
       'word/document.xml',
-      _documentXml(doc, imageParts),
+      _documentXml(doc, imageParts, hasHeader: hasHeader, hasFooter: hasFooter),
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml',
     );
     writer.addXmlPart(
@@ -566,6 +775,18 @@ class DocxFilter extends OfficeFilter {
         'target': 'numbering.xml',
       },
       ...imageParts,
+      if (hasHeader)
+        {
+          'id': 'rId100',
+          'type': 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/header',
+          'target': 'header1.xml',
+        },
+      if (hasFooter)
+        {
+          'id': 'rId101',
+          'type': 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer',
+          'target': 'footer1.xml',
+        },
     ]);
     return writer.encode();
   }
@@ -601,7 +822,8 @@ class DocxFilter extends OfficeFilter {
         '</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
   }
 
-  String _documentXml(TextDocument doc, List<Map<String, String>> imageParts) {
+  String _documentXml(TextDocument doc, List<Map<String, String>> imageParts,
+      {bool hasHeader = false, bool hasFooter = false}) {
     final buffer = StringBuffer()
       ..write('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
       ..write('<w:document xmlns:w="$_wNs" xmlns:r="$_rNs" '
@@ -626,8 +848,10 @@ class DocxFilter extends OfficeFilter {
     final setup = doc.pageSetup;
     final w = Units.ptToPx(0) + setup.widthPt; // widthPt is already in points
     final h = setup.heightPt;
+    buffer.write('<w:sectPr>');
+    if (hasHeader) buffer.write('<w:headerReference w:type="default" r:id="rId100"/>');
+    if (hasFooter) buffer.write('<w:footerReference w:type="default" r:id="rId101"/>');
     buffer
-      ..write('<w:sectPr>')
       ..write('<w:pgSz w:w="${(w * 20).round()}" w:h="${(h * 20).round()}"/>')
       ..write('<w:pgMar w:top="${(setup.marginTopPt * 20).round()}" '
           'w:right="${(setup.marginRightPt * 20).round()}" '
@@ -727,37 +951,84 @@ class DocxFilter extends OfficeFilter {
         '<w:insideH w:val="single" w:sz="4" w:space="0" w:color="BFC8D6"/>'
         '<w:insideV w:val="single" w:sz="4" w:space="0" w:color="BFC8D6"/>'
         '</w:tblBorders></w:tblPr><w:tblGrid>');
-    final columnCount = table.rows.map((r) => r.length).fold<int>(0, (a, b) => a > b ? a : b);
-    final widths = table.columnWidthsPt ?? List<double>.filled(columnCount, 4680 / columnCount);
+    var columnCount = 0;
+    for (final row in table.rows) {
+      var n = 0;
+      for (final c in row) {
+        n += c.colSpan < 1 ? 1 : c.colSpan;
+      }
+      if (n > columnCount) columnCount = n;
+    }
+    if (columnCount < 1) columnCount = 1;
+    final widths = table.columnWidthsPt != null && table.columnWidthsPt!.isNotEmpty
+        ? table.columnWidthsPt!
+        : List<double>.filled(columnCount, 4680 / columnCount);
     for (var c = 0; c < columnCount; c++) {
-      buffer.write('<w:gridCol w:w="${(widths[c] * 20).round()}"/>');
+      final w = c < widths.length ? widths[c] : 4680 / columnCount;
+      buffer.write('<w:gridCol w:w="${(w * 20).round()}"/>');
     }
     buffer.write('</w:tblGrid>');
     for (var r = 0; r < table.rows.length; r++) {
       buffer.write('<w:tr>');
       final row = table.rows[r];
-      for (var c = 0; c < columnCount; c++) {
-        final cell = c < row.length ? row[c] : TableCellData();
+      var col = 0;
+      for (final cell in row) {
+        final span = cell.colSpan < 1 ? 1 : cell.colSpan;
+        var cellWidth = 0.0;
+        for (var k = 0; k < span; k++) {
+          final idx = col + k;
+          cellWidth += idx < widths.length ? widths[idx] : 4680 / columnCount;
+        }
+        col += span;
         final isHeader = r == 0 && table.headerRow;
-        final fill = cell.fill ?? (isHeader ? 0xFFEDF2FB : null);
+        final fill = cell.covered ? null : (cell.fill ?? (isHeader ? 0xFFEDF2FB : null));
         final jc = cell.align == 1 ? 'center' : (cell.align == 2 ? 'right' : 'left');
-        buffer.write('<w:tc><w:tcPr><w:tcW w:w="${(widths[c] * 20).round()}" w:type="dxa"/>'
-            '${fill == null ? '' : '<w:shd w:val="clear" w:color="auto" w:fill="${colorHex(fill)}"/>'}'
-            '</w:tcPr><w:p><w:pPr><w:jc w:val="$jc"/><w:spacing w:after="0"/></w:pPr>');
-        final lines = cell.text.split('\n');
-        for (var li = 0; li < lines.length; li++) {
-          if (li > 0) buffer.write('<w:r><w:br/></w:r>');
-          final rPr = StringBuffer('<w:rPr>');
-          if (cell.bold || isHeader) rPr.write('<w:b/>');
-          if (cell.color != null) rPr.write('<w:color w:val="${colorHex(cell.color)}"/>');
-          rPr.write('<w:sz w:val="21"/></w:rPr>');
-          buffer.write('<w:r>$rPr<w:t xml:space="preserve">${esc(lines[li])}</w:t></w:r>');
+        buffer.write('<w:tc><w:tcPr><w:tcW w:w="${(cellWidth * 20).round()}" w:type="dxa"/>');
+        if (span > 1) buffer.write('<w:gridSpan w:val="$span"/>');
+        if (cell.covered) {
+          buffer.write('<w:vMerge/>');
+        } else if (cell.rowSpan > 1) {
+          buffer.write('<w:vMerge w:val="restart"/>');
+        }
+        if (fill != null) {
+          buffer.write('<w:shd w:val="clear" w:color="auto" w:fill="${colorHex(fill)}"/>');
+        }
+        buffer.write('</w:tcPr><w:p><w:pPr><w:jc w:val="$jc"/><w:spacing w:after="0"/></w:pPr>');
+        if (!cell.covered) {
+          final lines = cell.text.split('\n');
+          for (var li = 0; li < lines.length; li++) {
+            if (li > 0) buffer.write('<w:r><w:br/></w:r>');
+            final rPr = StringBuffer('<w:rPr>');
+            if (cell.bold || isHeader) rPr.write('<w:b/>');
+            if (cell.color != null) rPr.write('<w:color w:val="${colorHex(cell.color)}"/>');
+            rPr.write('<w:sz w:val="21"/></w:rPr>');
+            buffer.write('<w:r>$rPr<w:t xml:space="preserve">${esc(lines[li])}</w:t></w:r>');
+          }
         }
         buffer.write('</w:p></w:tc>');
       }
       buffer.write('</w:tr>');
     }
     buffer.write('</w:tbl>');
+    return buffer.toString();
+  }
+
+  String _headerFooterXml(String text, String tag, {bool pageNumber = false}) {
+    final buffer = StringBuffer('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
+      ..write('<w:$tag xmlns:w="$_wNs" xmlns:r="$_rNs"><w:p><w:pPr><w:jc w:val="center"/></w:pPr>')
+      ..write('<w:r><w:rPr><w:rFonts w:ascii="微软雅黑" w:eastAsia="微软雅黑" w:hAnsi="微软雅黑"/>'
+          '<w:color w:val="7F8697"/><w:sz w:val="18"/></w:rPr>')
+      ..write('<w:t xml:space="preserve">${esc(text)}</w:t></w:r></w:p>');
+    if (pageNumber) {
+      buffer
+        ..write('<w:p><w:pPr><w:jc w:val="right"/></w:pPr>')
+        ..write('<w:r><w:rPr><w:rFonts w:ascii="微软雅黑" w:eastAsia="微软雅黑" w:hAnsi="微软雅黑"/>'
+            '<w:color w:val="7F8697"/><w:sz w:val="18"/></w:rPr>')
+        ..write('<w:fldChar w:fldCharType="begin"/></w:r>')
+        ..write('<w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>')
+        ..write('<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>');
+    }
+    buffer.write('</w:$tag>');
     return buffer.toString();
   }
 
@@ -849,8 +1120,80 @@ class DocxFilter extends OfficeFilter {
 }
 
 
+class _StyleDef {
+  String? basedOn;
+  CharFormat run = CharFormat.empty;
+  double? spaceBeforePt;
+  double? spaceAfterPt;
+  double? lineHeight;
+  double? indentLeftPt;
+  double? firstLineIndentPt;
+  String? numId;
+  int? listLevel;
+  int? align;
+  bool? pageBreakBefore;
+}
+
 class _DocxStyles {
   final Map<String, String> names = <String, String>{};
   final Map<String, String> styleNumIds = <String, String>{};
   final Map<String, Map<int, String>> numFormats = <String, Map<int, String>>{};
+  final Map<String, _StyleDef> defs = <String, _StyleDef>{};
+  final Map<String, _StyleDef> _cache = <String, _StyleDef>{};
+  CharFormat defaultRun = CharFormat.empty;
+  double? defaultSpaceBefore;
+  double? defaultSpaceAfter;
+  double? defaultLineHeight;
+  String? majorLatin;
+  String? majorEa;
+  String? minorLatin;
+  String? minorEa;
+
+  /// Merges style inheritance (basedOn chain). Child values win; boolean flags
+  /// accumulate like Word does for inherited character properties.
+  CharFormat inheritChar(CharFormat base, CharFormat? overlay) {
+    if (overlay == null) return base;
+    return CharFormat(
+      fontFamily: overlay.fontFamily ?? base.fontFamily,
+      fontSize: overlay.fontSize ?? base.fontSize,
+      bold: base.bold || overlay.bold,
+      italic: base.italic || overlay.italic,
+      underline: base.underline || overlay.underline,
+      strike: base.strike || overlay.strike,
+      color: overlay.color ?? base.color,
+      highlight: overlay.highlight ?? base.highlight,
+      superscript: base.superscript || overlay.superscript,
+      subscript: base.subscript || overlay.subscript,
+    );
+  }
+
+  _StyleDef resolve(String? id) {
+    if (id == null) return _StyleDef();
+    final cached = _cache[id];
+    if (cached != null) return cached;
+    final direct = defs[id];
+    if (direct == null) return _cache[id] = _StyleDef();
+    final chain = <_StyleDef>[];
+    final seen = <String>{};
+    String? cursor = id;
+    while (cursor != null && defs.containsKey(cursor) && seen.add(cursor)) {
+      final d = defs[cursor]!;
+      chain.add(d);
+      cursor = d.basedOn;
+    }
+    final out = _StyleDef();
+    for (final d in chain.reversed) {
+      out.run = inheritChar(out.run, d.run);
+      out.spaceBeforePt = d.spaceBeforePt ?? out.spaceBeforePt;
+      out.spaceAfterPt = d.spaceAfterPt ?? out.spaceAfterPt;
+      out.lineHeight = d.lineHeight ?? out.lineHeight;
+      out.indentLeftPt = d.indentLeftPt ?? out.indentLeftPt;
+      out.firstLineIndentPt = d.firstLineIndentPt ?? out.firstLineIndentPt;
+      out.numId = d.numId ?? out.numId;
+      out.listLevel = d.listLevel ?? out.listLevel;
+      out.align = d.align ?? out.align;
+      out.pageBreakBefore = d.pageBreakBefore ?? out.pageBreakBefore;
+    }
+    return _cache[id] = out;
+  }
 }

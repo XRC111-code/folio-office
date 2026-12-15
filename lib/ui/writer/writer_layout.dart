@@ -139,8 +139,9 @@ class WriterLayout {
 
   static double _measureBlock(DocBlock block, TextDocument document, double width, double zoom) {
     if (block is TableBlock) {
-      final rows = math.max(1, block.rows.length);
-      return rows * tableRowHeight * zoom + 2;
+      final heights = computeTableRowHeights(block, width, zoom);
+      final total = heights.fold<double>(0, (a, b) => a + b);
+      return math.max(tableRowHeight * zoom, total) + 2;
     }
     if (block is ImageBlock) {
       final w = block.width * zoom;
@@ -148,7 +149,7 @@ class WriterLayout {
       return block.height * zoom * scale + 8 * zoom;
     }
     if (block is! ParagraphBlock) return 0;
-    final span = buildParagraphSpan(block, document, zoom: zoom);
+    final span = paragraphDisplaySpan(block, document, zoom: zoom);
     final painter = TextPainter(
       text: span,
       textDirection: TextDirection.ltr,
@@ -163,6 +164,65 @@ class WriterLayout {
     final height = painter.height;
     final minLine = blockFontPx(block, zoom: zoom) * block.lineHeight;
     return math.max(minLine, height);
+  }
+
+  /// Column widths in pixels for a table laid out at [totalWidth].
+  static List<double> computeColumnWidths(TableBlock table, double totalWidth) {
+    var cols = 0;
+    for (final r in table.rows) {
+      var n = 0;
+      for (final c in r) {
+        n += c.colSpan < 1 ? 1 : c.colSpan;
+      }
+      cols = math.max(cols, n);
+    }
+    if (cols < 1) cols = 1;
+    final pts = table.columnWidthsPt;
+    if (pts != null && pts.length >= cols) {
+      final values = pts.sublist(0, cols).map((e) => e <= 0 ? 1.0 : e).toList();
+      final sum = values.fold<double>(0, (a, b) => a + b);
+      if (sum > 0) {
+        final scale = totalWidth / sum;
+        return values.map((e) => e * scale).toList();
+      }
+    }
+    return List<double>.filled(cols, totalWidth / cols);
+  }
+
+  /// Row heights derived from cell text wrapping (min 28 px at zoom 1).
+  static List<double> computeTableRowHeights(TableBlock table, double totalWidth, double zoom) {
+    final widths = computeColumnWidths(table, totalWidth);
+    final result = <double>[];
+    for (final row in table.rows) {
+      var h = tableRowHeight * zoom;
+      var col = 0;
+      for (final cell in row) {
+        final span = cell.colSpan < 1 ? 1 : cell.colSpan;
+        if (!cell.covered) {
+          var cellWidth = 0.0;
+          for (var k = 0; k < span && col + k < widths.length; k++) {
+            cellWidth += widths[col + k];
+          }
+          final inner = math.max(12.0, cellWidth - 12 * zoom);
+          final painter = TextPainter(
+            text: TextSpan(
+              text: cell.text,
+              style: TextStyle(
+                fontSize: 10.5 * zoom,
+                height: 1.35,
+                fontFamily: 'Microsoft YaHei',
+              ),
+            ),
+            textDirection: TextDirection.ltr,
+            maxLines: null,
+          )..layout(maxWidth: inner);
+          h = math.max(h, painter.height + 10 * zoom);
+        }
+        col += span;
+      }
+      result.add(h);
+    }
+    return result;
   }
 
   static TextAlign _textAlign(int align) {

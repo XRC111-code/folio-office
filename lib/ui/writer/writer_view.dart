@@ -389,6 +389,7 @@ class _ParagraphFieldState extends State<_ParagraphField> {
     } else {
       widget.controller.endTypingBurst();
     }
+    if (mounted) setState(() {});
   }
 
   @override
@@ -412,7 +413,26 @@ class _ParagraphFieldState extends State<_ParagraphField> {
         ? TextAlign.center
         : widget.block.align == TextAlignKind.right
             ? TextAlign.right
-            : TextAlign.left;
+            : widget.block.align == TextAlignKind.justify
+                ? TextAlign.justify
+                : TextAlign.left;
+
+    if (!_focusNode.hasFocus) {
+      return Focus(
+        focusNode: _focusNode,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            widget.controller.activate(widget.block.id);
+            _focusNode.requestFocus();
+          },
+          child: RichText(
+            textAlign: align,
+            text: paragraphDisplaySpan(widget.block, doc, zoom: zoom),
+          ),
+        ),
+      );
+    }
 
     return TextField(
       controller: _editor,
@@ -453,40 +473,53 @@ class _TableEditor extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final columnCount = table.rows.isEmpty
-        ? 1
-        : table.rows
-            .map((r) => r.length)
-            .fold<int>(1, (a, b) => math.max(a, b));
-    final widths = table.columnWidthsPt;
-    final hasWidths = widths != null && widths.length >= columnCount && widths.fold<double>(0, (a, b) => a + b) > 0;
-    final rowHeight = WriterLayout.tableRowHeight * zoom;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        for (var r = 0; r < table.rows.length; r++)
-          SizedBox(
-            height: rowHeight * (r == 0 ? 1.15 : 1),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (var c = 0; c < columnCount; c++)
-                  if (hasWidths)
-                    Expanded(
-                      flex: math.max(1, (widths[c] * 10).round()),
-                      child: _tableCell(r, c, columnCount),
-                    )
-                  else
-                    Expanded(child: _tableCell(r, c, columnCount)),
-              ],
-            ),
-          ),
-      ],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final totalWidth = constraints.maxWidth;
+        final widths = WriterLayout.computeColumnWidths(table, totalWidth);
+        final heights = WriterLayout.computeTableRowHeights(table, totalWidth, zoom);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var r = 0; r < table.rows.length; r++)
+              SizedBox(
+                height: heights[r],
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: _rowCells(r, widths),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 
-  Widget _tableCell(int r, int c, int columnCount) {
-    final cell = c < table.rows[r].length ? table.rows[r][c] : TableCellData();
+  List<Widget> _rowCells(int r, List<double> widths) {
+    final children = <Widget>[];
+    var col = 0;
+    final row = table.rows[r];
+    for (var idx = 0; idx < row.length; idx++) {
+      final cell = row[idx];
+      final span = cell.colSpan < 1 ? 1 : cell.colSpan;
+      var width = 0.0;
+      for (var k = 0; k < span && col + k < widths.length; k++) {
+        width += widths[col + k];
+      }
+      if (cell.covered) {
+        children.add(SizedBox(width: width));
+      } else {
+        children.add(SizedBox(
+          width: width,
+          child: _tableCell(cell, r, col, span),
+        ));
+      }
+      col += span;
+    }
+    return children;
+  }
+
+  Widget _tableCell(TableCellData cell, int r, int c, int span) {
     final isHeader = r == 0 && table.headerRow;
     final fill = cell.fill ?? (isHeader ? 0xFFEDF2FB : 0xFFFFFFFF);
     return Container(
@@ -499,7 +532,7 @@ class _TableEditor extends StatelessWidget {
           bottom: BorderSide(color: Color(0xFFBFC8D6), width: 0.8),
         ),
       ),
-      padding: EdgeInsets.symmetric(horizontal: 6 * zoom),
+      padding: EdgeInsets.symmetric(horizontal: 6 * zoom, vertical: 3 * zoom),
       alignment: cell.align == 1
           ? Alignment.center
           : cell.align == 2
@@ -535,6 +568,7 @@ class _CellField extends StatelessWidget {
 
   final TableBlock table;
   final int row;
+  // Index into the sparse row list (not the grid column when cells are merged).
   final int col;
   final TextDocument document;
   final double zoom;
@@ -542,10 +576,15 @@ class _CellField extends StatelessWidget {
   final int? color;
   final int align;
 
+  TableCellData _cellAt() {
+    final r = table.rows[row];
+    if (col < r.length) return r[col];
+    return TableCellData();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final cell =
-        col < table.rows[row].length ? table.rows[row][col] : TableCellData();
+    final cell = _cellAt();
     return TextFormField(
       initialValue: cell.text,
       style: Wps.base(
@@ -563,7 +602,8 @@ class _CellField extends StatelessWidget {
         border: InputBorder.none,
         contentPadding: EdgeInsets.zero,
       ),
-      maxLines: 1,
+      maxLines: null,
+      keyboardType: TextInputType.multiline,
       onChanged: (value) {
         document.pushUndo('编辑表格', coalesceMs: 1200);
         cell.text = value;

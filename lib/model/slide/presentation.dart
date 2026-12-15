@@ -28,6 +28,112 @@ extension SlideLayoutX on SlideLayout {
   }
 }
 
+/// One formatted run inside a presentation paragraph.
+class SlideTextRun {
+  SlideTextRun({
+    required this.text,
+    this.fontSize = 20,
+    this.bold = false,
+    this.italic = false,
+    this.underline = false,
+    this.color = 0xFF202124,
+    this.fontFamily,
+  });
+
+  String text;
+  double fontSize;
+  bool bold;
+  bool italic;
+  bool underline;
+  int color;
+  String? fontFamily;
+
+  Map<String, dynamic> toJson() => {
+        't': text,
+        'fs': fontSize,
+        if (bold) 'b': 1,
+        if (italic) 'i': 1,
+        if (underline) 'u': 1,
+        'c': color,
+        if (fontFamily != null) 'ff': fontFamily,
+      };
+
+  static SlideTextRun fromJson(Map<String, dynamic> j) => SlideTextRun(
+        text: j['t'] as String? ?? '',
+        fontSize: (j['fs'] as num?)?.toDouble() ?? 20,
+        bold: j['b'] == 1,
+        italic: j['i'] == 1,
+        underline: j['u'] == 1,
+        color: (j['c'] as int?) ?? 0xFF202124,
+        fontFamily: j['ff'] as String?,
+      );
+
+  SlideTextRun copy() => SlideTextRun.fromJson(toJson());
+}
+
+/// A presentation paragraph with its own alignment, indent, bullet and spacing.
+class SlideTextParagraph {
+  SlideTextParagraph({
+    List<SlideTextRun>? runs,
+    this.align = 0,
+    this.level = 0,
+    this.bullet = false,
+    this.bulletChar = '•',
+    this.indent = 0,
+    this.spaceBefore = 0,
+    this.spaceAfter = 0,
+    this.lineSpacing = 1,
+  }) : runs = runs ?? <SlideTextRun>[];
+
+  final List<SlideTextRun> runs;
+
+  /// 0 left, 1 center, 2 right, 3 justify.
+  int align;
+  int level;
+  bool bullet;
+  String bulletChar;
+
+  /// Left indent in slide pixels (already converted from EMU).
+  double indent;
+
+  /// Paragraph spacing in points.
+  double spaceBefore;
+  double spaceAfter;
+
+  /// Line height multiplier.
+  double lineSpacing;
+
+  String get text => runs.map((r) => r.text).join();
+
+  Map<String, dynamic> toJson() => {
+        'runs': runs.map((r) => r.toJson()).toList(),
+        'al': align,
+        'lv': level,
+        if (bullet) 'bu': 1,
+        'bc': bulletChar,
+        'ind': indent,
+        'sb': spaceBefore,
+        'sa': spaceAfter,
+        'ls': lineSpacing,
+      };
+
+  static SlideTextParagraph fromJson(Map<String, dynamic> j) => SlideTextParagraph(
+        runs: ((j['runs'] as List?) ?? const [])
+            .map((r) => SlideTextRun.fromJson(r as Map<String, dynamic>))
+            .toList(),
+        align: (j['al'] as int?) ?? 0,
+        level: (j['lv'] as int?) ?? 0,
+        bullet: j['bu'] == 1,
+        bulletChar: j['bc'] as String? ?? '•',
+        indent: (j['ind'] as num?)?.toDouble() ?? 0,
+        spaceBefore: (j['sb'] as num?)?.toDouble() ?? 0,
+        spaceAfter: (j['sa'] as num?)?.toDouble() ?? 0,
+        lineSpacing: (j['ls'] as num?)?.toDouble() ?? 1,
+      );
+
+  SlideTextParagraph copy() => SlideTextParagraph.fromJson(toJson());
+}
+
 class SlideShape {
   SlideShape({
     required this.id,
@@ -51,6 +157,7 @@ class SlideShape {
     this.cornerRadius = 12,
     this.bullet = false,
     this.lineSpacing = 1.3,
+    this.paragraphs,
   });
 
   final String id;
@@ -79,6 +186,10 @@ class SlideShape {
   bool bullet;
   double lineSpacing;
 
+  /// Rich paragraphs imported from OOXML. When null the single-run fields
+  /// above are used (app-created shapes and simple text boxes).
+  List<SlideTextParagraph>? paragraphs;
+
   SlideShape copy({String? id}) => SlideShape(
         id: id ?? this.id,
         kind: kind,
@@ -101,6 +212,7 @@ class SlideShape {
         cornerRadius: cornerRadius,
         bullet: bullet,
         lineSpacing: lineSpacing,
+        paragraphs: paragraphs?.map((p) => p.copy()).toList(),
       );
 
   bool get isEmptyText => text.trim().isEmpty;
@@ -127,6 +239,7 @@ class SlideShape {
         'cr': cornerRadius,
         'bu': bullet ? 1 : 0,
         'ls': lineSpacing,
+        if (paragraphs != null) 'ps': paragraphs!.map((p) => p.toJson()).toList(),
       };
 
   static SlideShape fromJson(Map<String, dynamic> j) => SlideShape(
@@ -151,6 +264,9 @@ class SlideShape {
         cornerRadius: (j['cr'] as num?)?.toDouble() ?? 12,
         bullet: j['bu'] == 1,
         lineSpacing: (j['ls'] as num?)?.toDouble() ?? 1.3,
+        paragraphs: (j['ps'] as List?)
+            ?.map((p) => SlideTextParagraph.fromJson(p as Map<String, dynamic>))
+            .toList(),
       );
 }
 

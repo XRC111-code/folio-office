@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 
@@ -77,6 +78,96 @@ void main() {
     final csv = utf8.decode(bytes);
     expect(csv.contains('"a,b"'), isTrue);
     expect(csv.contains('"line1\nline2"'), isTrue);
+  });
+
+  test('pptx keeps rich paragraphs, bullet levels, background and pictures', () async {
+    final prs = Presentation(title: 'rich');
+    prs.slides.clear();
+    final slide = Slide(id: 's1', layout: SlideLayout.blank, background: 0xFF0F1E3D);
+    final shape = SlideShape(
+      id: 'sp1',
+      kind: ShapeKind.text,
+      x: 40,
+      y: 60,
+      width: 600,
+      height: 300,
+      paragraphs: [
+        SlideTextParagraph(
+          runs: [SlideTextRun(text: '第一层', fontSize: 32, bold: true, color: 0xFFFFFFFF)],
+          bullet: true,
+          indent: 36,
+          spaceAfter: 6,
+        ),
+        SlideTextParagraph(
+          runs: [SlideTextRun(text: '第二层', fontSize: 28, color: 0xFFDDDDDD)],
+          bullet: true,
+          bulletChar: '–',
+          level: 1,
+          indent: 78,
+        ),
+      ],
+    );
+    slide.shapes.add(shape);
+    // 1x1 transparent PNG.
+    slide.images.add(SlideImage(
+      id: 'img1',
+      bytes: Uint8List.fromList(base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==')),
+      x: 400,
+      y: 100,
+      width: 64,
+      height: 64,
+    ));
+    prs.slides.add(slide);
+    final filter = FilterRegistry.instance.byId('ooxml.pptx')!;
+    final bytes = await filter.exportDocument(prs);
+    final back = await filter.importDocument(FileProbe('rich.pptx', bytes)) as Presentation;
+    final s = back.slides.first;
+    expect(s.background, 0xFF0F1E3D);
+    expect(s.images.length, 1);
+    final sp = s.shapes.firstWhere((e) => e.text.contains('第一层'));
+    expect(sp.paragraphs, isNotNull);
+    expect(sp.paragraphs!.length, 2);
+    expect(sp.paragraphs![0].bullet, isTrue);
+    expect(sp.paragraphs![0].spaceAfter, closeTo(6, 0.01));
+    expect(sp.paragraphs![1].level, 1);
+    expect(sp.paragraphs![1].bulletChar, '–');
+    expect(sp.paragraphs![0].runs.first.bold, isTrue);
+  });
+
+  test('docx keeps header/footer, first-line indent and merged cells', () async {
+    final doc = TextDocument(title: 'merge');
+    doc.headerText = '页眉文本';
+    doc.footerText = '页脚文本';
+    doc.blocks.clear();
+    doc.blocks.add(ParagraphBlock(
+      id: 'p1',
+      text: '正文首行缩进',
+      firstLineIndentPt: 22,
+      align: TextAlignKind.justify,
+    ));
+    doc.blocks.add(TableBlock(
+      id: 't1',
+      columnWidthsPt: [100, 100, 100],
+      rows: [
+        [TableCellData(text: '合并表头', colSpan: 2, fill: 0xFF1F4E79), TableCellData(text: '数值')],
+        [TableCellData(text: 'A', rowSpan: 2), TableCellData(text: 'B'), TableCellData(text: 'C')],
+        [TableCellData(text: '', covered: true), TableCellData(text: 'D'), TableCellData(text: 'E')],
+      ],
+    ));
+    final filter = FilterRegistry.instance.byId('ooxml.docx')!;
+    final bytes = await filter.exportDocument(doc);
+    final back = await filter.importDocument(FileProbe('merge.docx', bytes)) as TextDocument;
+    expect(back.headerText, '页眉文本');
+    expect(back.footerText, contains('页脚文本'));
+    final p = back.blocks.whereType<ParagraphBlock>().first;
+    expect(p.firstLineIndentPt, closeTo(22, 0.01));
+    expect(p.align, TextAlignKind.justify);
+    final t = back.blocks.whereType<TableBlock>().first;
+    expect(t.rows[0][0].colSpan, 2);
+    expect(t.rows[0][0].fill, 0xFF1F4E79);
+    expect(t.rows[1][0].rowSpan, 2);
+    expect(t.rows[2][0].covered, isTrue);
   });
 
   test('native folio format round trips every module', () async {

@@ -64,6 +64,7 @@ class SlidesController extends ChangeNotifier {
     if (shape == null || shape.text == text) return;
     presentation.pushUndo('编辑文本', coalesceMs: 1200);
     shape.text = text;
+    shape.paragraphs = null;
     presentation.touch();
   }
 

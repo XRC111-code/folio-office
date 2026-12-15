@@ -319,7 +319,7 @@ class _SlideTableItem extends StatelessWidget {
         maxLines: 1,
         overflow: TextOverflow.clip,
         style: TextStyle(
-          fontSize: math.max(1, cell.fontSize * scale),
+          fontSize: math.max(1, cell.fontSize * _ptToPx * scale),
           color: Color(cell.color ?? 0xFF1F2937),
           fontWeight: cell.bold ? FontWeight.w700 : FontWeight.w400,
           fontFamily: '微软雅黑',
@@ -351,28 +351,37 @@ class _ShapeItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (shape.width <= 0 || shape.height <= 0) return const SizedBox.shrink();
-    final fontSize = math.max(1.0, shape.fontSize * scale);
+    final fontSize = math.max(1.0, shape.fontSize * _ptToPx * scale);
     final text = shape.bullet
         ? shape.text.split('\n').map((line) => line.trim().isEmpty ? line : '•  $line').join('\n')
         : shape.text;
 
+    final contentAlign = shape.anchor == 1
+        ? Alignment.topLeft
+        : shape.anchor == 2
+            ? Alignment.bottomLeft
+            : Alignment.centerLeft;
+
     Widget content;
     if (editing && controller != null) {
       content = _ShapeTextEditor(shape: shape, controller: controller!, scale: scale);
+    } else if (shape.paragraphs != null && shape.paragraphs!.isNotEmpty) {
+      content = Align(
+        alignment: contentAlign,
+        child: _RichTextBody(shape: shape, scale: scale),
+      );
     } else {
       content = Align(
-        alignment: shape.anchor == 1
-            ? Alignment.topLeft
-            : shape.anchor == 2
-                ? Alignment.bottomLeft
-                : Alignment.centerLeft,
+        alignment: contentAlign,
         child: Text(
           text,
           textAlign: shape.align == 1
               ? TextAlign.center
               : shape.align == 2
                   ? TextAlign.right
-                  : TextAlign.left,
+                  : shape.align == 3
+                      ? TextAlign.justify
+                      : TextAlign.left,
           style: TextStyle(
             fontSize: fontSize,
             color: Color(shape.color),
@@ -481,6 +490,104 @@ class _ShapeItem extends StatelessWidget {
   }
 }
 
+const double _ptToPx = 96 / 72;
+
+/// Renders imported OOXML paragraphs with per-run fonts, per-paragraph
+/// alignment, bullet markers and spacing.
+class _RichTextBody extends StatelessWidget {
+  const _RichTextBody({required this.shape, required this.scale});
+
+  final SlideShape shape;
+  final double scale;
+
+  @override
+  Widget build(BuildContext context) {
+    final paragraphs = shape.paragraphs!;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var i = 0; i < paragraphs.length; i++)
+          _paragraph(paragraphs[i], i == 0),
+      ],
+    );
+  }
+
+  Widget _paragraph(SlideTextParagraph p, bool first) {
+    final runs = p.runs;
+    SlideTextRun? firstRun;
+    for (final r in runs) {
+      if (r.text.isNotEmpty) {
+        firstRun = r;
+        break;
+      }
+    }
+    final basePt = firstRun?.fontSize ?? shape.fontSize;
+    final baseSize = math.max(1.0, basePt * _ptToPx * scale);
+    final align = p.align == 1
+        ? TextAlign.center
+        : p.align == 2
+            ? TextAlign.right
+            : p.align == 3
+                ? TextAlign.justify
+                : TextAlign.left;
+    final baseStyle = TextStyle(
+      fontSize: baseSize,
+      color: Color(firstRun?.color ?? shape.color),
+      fontWeight: (firstRun?.bold ?? false) ? FontWeight.w700 : FontWeight.w400,
+      fontStyle: (firstRun?.italic ?? false) ? FontStyle.italic : FontStyle.normal,
+      height: p.lineSpacing <= 0 ? 1.0 : p.lineSpacing,
+      fontFamily: firstRun?.fontFamily ?? shape.fontFamily,
+      fontFamilyFallback: const ['Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', 'Noto Sans CJK SC'],
+    );
+    final spans = <InlineSpan>[];
+    for (final r in runs) {
+      spans.add(TextSpan(
+        text: r.text,
+        style: baseStyle.copyWith(
+          fontSize: math.max(1.0, r.fontSize * _ptToPx * scale),
+          color: Color(r.color),
+          fontWeight: r.bold ? FontWeight.w700 : FontWeight.w400,
+          fontStyle: r.italic ? FontStyle.italic : FontStyle.normal,
+          decoration: r.underline ? TextDecoration.underline : TextDecoration.none,
+          fontFamily: r.fontFamily ?? shape.fontFamily,
+        ),
+      ));
+    }
+    final textSpan = TextSpan(style: baseStyle, children: spans);
+
+    final markerWidth = 22.0;
+    final indent = p.indent * scale;
+    final padLeft = p.bullet ? math.max(0.0, indent - markerWidth * scale) : indent;
+    Widget body = Padding(
+      padding: EdgeInsets.only(
+        left: padLeft,
+        top: p.spaceBefore * _ptToPx * scale,
+        bottom: p.spaceAfter * _ptToPx * scale,
+      ),
+      child: p.bullet
+          ? Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  width: markerWidth * scale,
+                  child: Text(
+                    p.bulletChar,
+                    textAlign: TextAlign.left,
+                    style: baseStyle,
+                  ),
+                ),
+                Expanded(
+                  child: RichText(textAlign: align, text: textSpan),
+                ),
+              ],
+            )
+          : RichText(textAlign: align, text: textSpan),
+    );
+    return body;
+  }
+}
+
 class _ShapeTextEditor extends StatefulWidget {
   const _ShapeTextEditor({required this.shape, required this.controller, required this.scale});
 
@@ -530,7 +637,7 @@ class _ShapeTextEditorState extends State<_ShapeTextEditor> {
               ? TextAlign.right
               : TextAlign.left,
       style: TextStyle(
-        fontSize: math.max(1, shape.fontSize * widget.scale),
+        fontSize: math.max(1, shape.fontSize * _ptToPx * widget.scale),
         color: Color(shape.color),
         fontWeight: shape.bold ? FontWeight.w700 : FontWeight.w400,
         height: shape.lineSpacing,

@@ -100,6 +100,27 @@ TextSpan buildParagraphSpan(
   return TextSpan(style: base, children: children);
 }
 
+/// Adds the visual first-line indent (in full-width characters) used by Word
+/// paragraphs. The model keeps the indent separately from the text; the span
+/// prepends ideographic spaces so layout and the read-only renderer agree.
+TextSpan paragraphDisplaySpan(
+  ParagraphBlock block,
+  TextDocument document, {
+  double zoom = 1,
+  Color fallbackColor = Wps.text,
+}) {
+  final span = buildParagraphSpan(block, document, zoom: zoom, fallbackColor: fallbackColor);
+  final sizePt = block.base.fontSize ?? blockTypeFontSize(block.type);
+  final chars = (block.firstLineIndentPt > 0 && sizePt > 0)
+      ? (block.firstLineIndentPt / sizePt).round()
+      : 0;
+  if (chars <= 0) return span;
+  return TextSpan(style: span.style, children: <InlineSpan>[
+    TextSpan(text: '\u3000' * chars, style: span.style),
+    span,
+  ]);
+}
+
 /// Text editing controller that keeps the paragraph's style runs in sync while
 /// the user types, and renders the paragraph with per-run formatting.
 class RichTextController extends TextEditingController {

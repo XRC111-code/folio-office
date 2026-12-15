@@ -377,9 +377,19 @@ class TableCellData {
     this.color,
     this.bold = false,
     this.align = 0,
+    this.colSpan = 1,
+    this.rowSpan = 1,
+    this.covered = false,
   });
 
   String text;
+
+  /// Number of grid columns/rows this cell spans (merged cells).
+  int colSpan;
+  int rowSpan;
+
+  /// True for the hidden placeholders of a vertical merge.
+  bool covered;
 
   /// Cell background color (ARGB), null = default/white.
   int? fill;
@@ -397,6 +407,9 @@ class TableCellData {
         if (color != null) 'c': color,
         if (bold) 'b': 1,
         if (align != 0) 'al': align,
+        if (colSpan != 1) 'cs': colSpan,
+        if (rowSpan != 1) 'rs': rowSpan,
+        if (covered) 'cv': 1,
       };
 
   static TableCellData fromJson(Map<String, dynamic> json) => TableCellData(
@@ -405,6 +418,9 @@ class TableCellData {
         color: json['c'] as int?,
         bold: json['b'] == 1,
         align: (json['al'] as int?) ?? 0,
+        colSpan: (json['cs'] as int?) ?? 1,
+        rowSpan: (json['rs'] as int?) ?? 1,
+        covered: json['cv'] == 1,
       );
 
   TableCellData copy() => TableCellData.fromJson(toJson());

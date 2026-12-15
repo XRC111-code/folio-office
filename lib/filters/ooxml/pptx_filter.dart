@@ -118,22 +118,27 @@ class PptxFilter extends OfficeFilter {
     Map<String, int> theme = const {},
   }) {
     final slide = Slide(id: 'sl${index + 1}', layout: SlideLayout.blank);
+    final inherit = pkg == null
+        ? _Inherit()
+        : _buildInherit(pkg, slideDir, relTargets, theme);
 
-    // Slide background (p:cSld/p:bg/p:bgPr or p:bgRef).
+    // Slide background (p:cSld/p:bg/p:bgPr or p:bgRef), falling back to the
+    // layout / master background.
     final cSld = _child(doc.rootElement, 'cSld');
     final bg = cSld == null ? null : _child(cSld, 'bg');
+    int? bgColor;
     if (bg != null) {
       final bgPr = _child(bg, 'bgPr');
       final bgRef = _child(bg, 'bgRef');
-      int? color;
       if (bgPr != null) {
         final sf = _child(bgPr, 'solidFill');
-        if (sf != null) color = _resolveColor(sf, theme);
+        if (sf != null) bgColor = _resolveColor(sf, theme);
       } else if (bgRef != null) {
-        color = _resolveColor(bgRef, theme);
+        bgColor = _resolveColor(bgRef, theme);
       }
-      if (color != null) slide.background = color;
     }
+    if (bgColor != null) slide.background = bgColor;
+    else if (inherit.background != null) slide.background = inherit.background!;
 
     final spTree = _first(doc.rootElement, 'spTree');
     final container = spTree ?? doc.rootElement;
@@ -155,22 +160,33 @@ class PptxFilter extends OfficeFilter {
       final off = xfrm == null ? null : _child(xfrm, 'off');
       final ext = xfrm == null ? null : _child(xfrm, 'ext');
 
-      // Placeholders normally inherit their box from the slide layout, so a
-      // slide written by PowerPoint often has no <a:xfrm> at all.
       final nvSpPr = _child(sp, 'nvSpPr');
       final nvPr = nvSpPr == null ? null : _child(nvSpPr, 'nvPr');
       final ph = nvPr == null ? null : _child(nvPr, 'ph');
       final phType = ph == null ? 'body' : (_attr(ph, 'type') ?? 'body');
       if (phType == 'dt' || phType == 'ftr' || phType == 'sldNum') continue;
 
-      // Fallback boxes are expressed in EMU as well, because the shape is built
-      // from EMU below.
+      final phIdx = ph == null ? null : int.tryParse(_attr(ph, 'idx') ?? '');
+      final template = ph == null
+          ? null
+          : inherit.lookup(phType, phIdx);
+
       final slideW = Units.pxToEmu(presentation.width);
       final slideH = Units.pxToEmu(presentation.height);
       var x = off == null ? 0.0 : (double.tryParse(_attr(off, 'x') ?? '0') ?? 0);
       var y = off == null ? 0.0 : (double.tryParse(_attr(off, 'y') ?? '0') ?? 0);
       var cx = ext == null ? 0.0 : (double.tryParse(_attr(ext, 'cx') ?? '0') ?? 0);
       var cy = ext == null ? 0.0 : (double.tryParse(_attr(ext, 'cy') ?? '0') ?? 0);
+      if (template != null) {
+        if (xfrm == null || cx <= 0 || cy <= 0) {
+          if (template.x != null && template.y != null && template.w != null && template.h != null) {
+            x = template.x!;
+            y = template.y!;
+            cx = template.w!;
+            cy = template.h!;
+          }
+        }
+      }
       if (xfrm == null || cx <= 0 || cy <= 0) {
         switch (phType) {
           case 'title':
@@ -224,6 +240,14 @@ class PptxFilter extends OfficeFilter {
           }
         }
       }
+      // Shapes that only reference a theme fill (p:style/a:fillRef).
+      if (fill == null) {
+        final styleEl = _child(sp, 'style');
+        final fillRef = styleEl == null ? null : _child(styleEl, 'fillRef');
+        if (fillRef != null && (_attr(fillRef, 'idx') ?? '0') != '0') {
+          fill = _resolveColor(fillRef, theme);
+        }
+      }
 
       // Rounded-rectangle corner radius: a:avLst/a:gd name="adj" val=1/100000.
       double cornerRadius = 12;
@@ -237,7 +261,7 @@ class PptxFilter extends OfficeFilter {
         cornerRadius = math.max(0, minSide * adj / 100000);
       }
 
-      // Text body
+      // Text body with rich paragraphs, inheriting placeholder/master styles.
       String text = '';
       double fontSize = phType == 'title' || phType == 'ctrTitle'
           ? 36
@@ -247,11 +271,11 @@ class PptxFilter extends OfficeFilter {
       bool underline = false;
       int color = 0xFF202124;
       int align = 0;
-      // OOXML defaults to top-anchored text; the shape model uses 0=center,
-      // 1=top, 2=bottom.
-      int anchor = 1;
+      int anchor = template?.anchor ?? 1;
       bool bullet = false;
       String? fontFamily;
+      List<SlideTextParagraph>? paragraphs;
+
       final txBody = _child(sp, 'txBody');
       if (txBody != null) {
         final bodyPr = _child(txBody, 'bodyPr');
@@ -261,51 +285,181 @@ class PptxFilter extends OfficeFilter {
           if (a == 'b') anchor = 2;
           if (a == 'ctr') anchor = 0;
         }
-        final paragraphs = <String>[];
-        var first = true;
+        final isPlaceholder = ph != null;
+        final isTitle = isPlaceholder && (phType == 'title' || phType == 'ctrTitle');
+        final isBody = isPlaceholder &&
+            (phType == 'body' || phType == 'subTitle' || phType == 'obj');
+        final masterLevels = isTitle
+            ? inherit.titleLevels
+            : (isBody
+                ? inherit.bodyLevels
+                : (isPlaceholder ? inherit.otherLevels : const <int, _LevelStyle>{}));
+        final slideListStyle = _parseListStyle(_child(txBody, 'lstStyle'), theme);
+
+        final built = <SlideTextParagraph>[];
+        var firstRunSeen = false;
         for (final p in txBody.children.whereType<XmlElement>()) {
           if (p.name.local != 'p') continue;
           final pPr = _child(p, 'pPr');
+          final level = pPr == null
+              ? 0
+              : (int.tryParse(_attr(pPr, 'lvl') ?? '0') ?? 0).clamp(0, 8);
+          final ls = _LevelStyle();
+          ls.mergeFrom(masterLevels[level]);
+          ls.mergeFrom(template?.levels[level]);
+          ls.mergeFrom(slideListStyle[level]);
+
+          int paraAlign = ls.align ?? 0;
           if (pPr != null) {
-            final algn = _attr(pPr, 'algn');
-            if (algn == 'ctr') align = 1;
-            if (algn == 'r') align = 2;
-            if (algn == 'just') align = 3;
-            if (_child(pPr, 'buChar') != null || _child(pPr, 'buAutoNum') != null) bullet = true;
+            final al = _attr(pPr, 'algn');
+            if (al == 'l') paraAlign = 0;
+            if (al == 'ctr') paraAlign = 1;
+            if (al == 'r') paraAlign = 2;
+            if (al == 'just') paraAlign = 3;
           }
-          final buffer = StringBuffer();
-          for (final r in p.children.whereType<XmlElement>()) {
-            if (r.name.local == 'r') {
-              final rPr = _child(r, 'rPr');
-              if (first && rPr != null) {
-                final sz = double.tryParse(_attr(rPr, 'sz') ?? '');
-                if (sz != null) fontSize = sz / 100;
-                bold = _attr(rPr, 'b') == '1';
-                italic = _attr(rPr, 'i') == '1';
-                underline = _attr(rPr, 'u') == 'sng' || _attr(rPr, 'u') == '1';
-                final sf = _child(rPr, 'solidFill');
-                if (sf != null) {
-                  final c = _srgb(sf);
-                  if (c != null) color = c;
-                }
-                final latin = _child(rPr, 'latin');
-                if (latin != null) fontFamily = _attr(latin, 'typeface');
-                first = false;
-              }
-              for (final t in r.children.whereType<XmlElement>()) {
-                if (t.name.local == 't') buffer.write(t.innerText);
-              }
-            } else if (r.name.local == 'br') {
-              buffer.write('\n');
-            } else if (r.name.local == 'fld') {
-              for (final t in r.descendants.whereType<XmlElement>()) {
-                if (t.name.local == 't') buffer.write(t.innerText);
+
+          bool paraBullet = ls.bullet ?? false;
+          String paraBulletChar = ls.bulletChar ?? '•';
+          if (pPr != null) {
+            if (_child(pPr, 'buNone') != null) paraBullet = false;
+            final buChar = _child(pPr, 'buChar');
+            if (buChar != null) {
+              paraBullet = true;
+              paraBulletChar = _attr(buChar, 'char') ?? '•';
+            }
+            if (_child(pPr, 'buAutoNum') != null) paraBullet = true;
+          }
+
+          double? lineSpacing = ls.lineSpacing;
+          double? spaceBeforePts;
+          double? spaceAfterPts;
+          double? spaceBeforePct;
+          double? spaceAfterPct;
+          if (pPr != null) {
+            final spcBef = _child(pPr, 'spcBef');
+            final spcAft = _child(pPr, 'spcAft');
+            final lnSpc = _child(pPr, 'lnSpc');
+            if (spcBef != null) {
+              final pts = _child(spcBef, 'spcPts');
+              final pct = _child(spcBef, 'spcPct');
+              if (pts != null) spaceBeforePts = (double.tryParse(_attr(pts, 'val') ?? '') ?? 0) / 100;
+              if (pct != null) spaceBeforePct = (double.tryParse(_attr(pct, 'val') ?? '') ?? 0) / 100000;
+            }
+            if (spcAft != null) {
+              final pts = _child(spcAft, 'spcPts');
+              final pct = _child(spcAft, 'spcPct');
+              if (pts != null) spaceAfterPts = (double.tryParse(_attr(pts, 'val') ?? '') ?? 0) / 100;
+              if (pct != null) spaceAfterPct = (double.tryParse(_attr(pct, 'val') ?? '') ?? 0) / 100000;
+            }
+            if (lnSpc != null) {
+              final pct = _child(lnSpc, 'spcPct');
+              if (pct != null) {
+                lineSpacing = (double.tryParse(_attr(pct, 'val') ?? '') ?? 100000) / 100000;
               }
             }
           }
-          paragraphs.add(buffer.toString());
+          if (spaceBeforePts == null && spaceBeforePct == null) {
+            spaceBeforePts = ls.spaceBeforePt;
+            spaceBeforePct = ls.spaceBeforePct;
+          }
+          if (spaceAfterPts == null && spaceAfterPct == null) {
+            spaceAfterPts = ls.spaceAfterPt;
+            spaceAfterPct = ls.spaceAfterPct;
+          }
+
+          final runs = <SlideTextRun>[];
+          void addRun(XmlElement rEl, {bool isField = false}) {
+            final rPr = _child(rEl, 'rPr');
+            double? sz;
+            bool? bFlag;
+            bool? iFlag;
+            bool? uFlag;
+            int? rColor;
+            String? rFont;
+            if (rPr != null) {
+              final szv = _attr(rPr, 'sz');
+              if (szv != null) sz = double.tryParse(szv);
+              final bv = _attr(rPr, 'b');
+              if (bv != null) bFlag = bv == '1' || bv.toLowerCase() == 'true';
+              final iv = _attr(rPr, 'i');
+              if (iv != null) iFlag = iv == '1' || iv.toLowerCase() == 'true';
+              final uv = _attr(rPr, 'u');
+              if (uv != null) uFlag = uv != 'none';
+              final sf = _child(rPr, 'solidFill');
+              if (sf != null) rColor = _resolveColor(sf, theme);
+              final latin = _child(rPr, 'latin');
+              final ea = _child(rPr, 'ea');
+              final face = (ea == null ? null : _attr(ea, 'typeface')) ??
+                  (latin == null ? null : _attr(latin, 'typeface'));
+              if (face != null && !face.startsWith('+')) rFont = face;
+            }
+            final buffer = StringBuffer();
+            for (final t in rEl.children.whereType<XmlElement>()) {
+              if (t.name.local == 't') buffer.write(t.innerText);
+              if (t.name.local == 'br') buffer.write('\n');
+            }
+            final runSize = (sz == null ? null : sz / 100) ??
+                ls.fontSize ??
+                (phType == 'title' || phType == 'ctrTitle' ? 36 : (phType == 'subTitle' ? 22 : 20));
+            final run = SlideTextRun(
+              text: buffer.toString(),
+              fontSize: runSize,
+              bold: bFlag ?? ls.bold ?? false,
+              italic: iFlag ?? false,
+              underline: uFlag ?? false,
+              color: rColor ?? ls.color ?? 0xFF202124,
+              fontFamily: rFont ?? ls.fontFamily,
+            );
+            runs.add(run);
+            if (!firstRunSeen) {
+              firstRunSeen = true;
+              fontSize = run.fontSize;
+              bold = run.bold;
+              italic = run.italic;
+              underline = run.underline;
+              color = run.color;
+              fontFamily = run.fontFamily;
+            }
+          }
+
+          for (final child in p.children.whereType<XmlElement>()) {
+            if (child.name.local == 'r') {
+              addRun(child);
+            } else if (child.name.local == 'fld') {
+              addRun(child, isField: true);
+            } else if (child.name.local == 'br') {
+              runs.add(SlideTextRun(
+                text: '\n',
+                fontSize: ls.fontSize ?? fontSize,
+                bold: ls.bold ?? false,
+                color: ls.color ?? color,
+              ));
+            }
+          }
+
+          final baseFont = runs.isNotEmpty ? runs.first.fontSize : (ls.fontSize ?? fontSize);
+          final sb = spaceBeforePts ?? ((spaceBeforePct ?? 0) * baseFont);
+          final sa = spaceAfterPts ?? ((spaceAfterPct ?? 0) * baseFont);
+          built.add(SlideTextParagraph(
+            runs: runs,
+            align: paraAlign,
+            level: level,
+            bullet: paraBullet,
+            bulletChar: paraBulletChar,
+            indent: ls.indent ?? 0,
+            spaceBefore: sb,
+            spaceAfter: sa,
+            lineSpacing: lineSpacing ?? 1.0,
+          ));
         }
-        text = paragraphs.join('\n');
+
+        if (built.isNotEmpty) {
+          paragraphs = built;
+          text = built.map((e) => e.text).join('\n');
+          final firstPara = built.first;
+          align = firstPara.align;
+          bullet = firstPara.bullet;
+        }
       }
 
       if (text.trim().isEmpty && fill == null && lineColor == null && kind == ShapeKind.rectangle) {
@@ -332,10 +486,207 @@ class PptxFilter extends OfficeFilter {
         lineColor: lineColor,
         cornerRadius: cornerRadius,
         bullet: bullet,
+        paragraphs: paragraphs,
       ));
     }
     if (slide.shapes.isEmpty) slide.layout = SlideLayout.blank;
     return slide;
+  }
+
+  _Inherit _buildInherit(
+    OoxmlPackage pkg,
+    String slideDir,
+    Map<String, String> slideRels,
+    Map<String, int> theme,
+  ) {
+    final inh = _Inherit();
+    String? layoutPath;
+    for (final target in slideRels.values) {
+      if (target.contains('slideLayout')) {
+        layoutPath = _resolvePartPath(slideDir, target);
+        break;
+      }
+    }
+    XmlDocument? layoutDoc;
+    XmlDocument? masterDoc;
+    if (layoutPath != null) {
+      layoutDoc = pkg.readXml(layoutPath);
+      final dir = layoutPath.contains('/') ? layoutPath.substring(0, layoutPath.lastIndexOf('/')) : '';
+      final base = layoutPath.substring(layoutPath.lastIndexOf('/') + 1);
+      final relPath = dir.isEmpty ? '_rels/$base.rels' : '$dir/_rels/$base.rels';
+      final relDoc = pkg.readXml(relPath);
+      if (relDoc != null) {
+        for (final rel in relDoc.rootElement.children.whereType<XmlElement>()) {
+          if (rel.name.local != 'Relationship') continue;
+          final type = rel.getAttribute('Type') ?? '';
+          final target = rel.getAttribute('Target');
+          if (target != null && type.contains('slideMaster')) {
+            masterDoc = pkg.readXml(_resolvePartPath(dir, target));
+          }
+        }
+      }
+    }
+    if (masterDoc != null) {
+      inh.background = _bgColorOf(masterDoc, theme);
+      _parseTxStyles(masterDoc, inh, theme);
+      _collectPlaceholders(masterDoc, inh, theme);
+    }
+    if (layoutDoc != null) {
+      final lbg = _bgColorOf(layoutDoc, theme);
+      if (lbg != null) inh.background = lbg;
+      _collectPlaceholders(layoutDoc, inh, theme);
+    }
+    return inh;
+  }
+
+  int? _bgColorOf(XmlDocument doc, Map<String, int> theme) {
+    final cSld = _child(doc.rootElement, 'cSld');
+    final bg = cSld == null ? null : _child(cSld, 'bg');
+    if (bg == null) return null;
+    final bgPr = _child(bg, 'bgPr');
+    if (bgPr != null) {
+      final sf = _child(bgPr, 'solidFill');
+      if (sf != null) return _resolveColor(sf, theme);
+    }
+    final bgRef = _child(bg, 'bgRef');
+    if (bgRef != null) return _resolveColor(bgRef, theme);
+    return null;
+  }
+
+  void _parseTxStyles(XmlDocument master, _Inherit inh, Map<String, int> theme) {
+    final txStyles = _first(master.rootElement, 'txStyles');
+    if (txStyles == null) return;
+    for (final group in txStyles.children.whereType<XmlElement>()) {
+      Map<int, _LevelStyle>? target;
+      if (group.name.local == 'titleStyle') target = inh.titleLevels;
+      if (group.name.local == 'bodyStyle') target = inh.bodyLevels;
+      if (group.name.local == 'otherStyle') target = inh.otherLevels;
+      if (target == null) continue;
+      for (final lvl in group.children.whereType<XmlElement>()) {
+        final m = RegExp(r'^lvl(\d+)pPr$').firstMatch(lvl.name.local);
+        if (m == null) continue;
+        final level = (int.parse(m.group(1)!) - 1).clamp(0, 8);
+        target[level] = _parseLevelStyle(lvl, theme);
+      }
+    }
+  }
+
+  void _collectPlaceholders(XmlDocument doc, _Inherit inh, Map<String, int> theme) {
+    final spTree = _first(doc.rootElement, 'spTree');
+    if (spTree == null) return;
+    for (final sp in spTree.children.whereType<XmlElement>()) {
+      if (sp.name.local != 'sp') continue;
+      final nvSpPr = _child(sp, 'nvSpPr');
+      final nvPr = nvSpPr == null ? null : _child(nvSpPr, 'nvPr');
+      final ph = nvPr == null ? null : _child(nvPr, 'ph');
+      if (ph == null) continue;
+      final type = _attr(ph, 'type');
+      final idx = _attr(ph, 'idx');
+      final tpl = _PhTemplate();
+      final spPr = _child(sp, 'spPr');
+      final xfrm = spPr == null ? null : _child(spPr, 'xfrm');
+      if (xfrm != null) {
+        final off = _child(xfrm, 'off');
+        final ext = _child(xfrm, 'ext');
+        if (off != null && ext != null) {
+          tpl.x = double.tryParse(_attr(off, 'x') ?? '');
+          tpl.y = double.tryParse(_attr(off, 'y') ?? '');
+          tpl.w = double.tryParse(_attr(ext, 'cx') ?? '');
+          tpl.h = double.tryParse(_attr(ext, 'cy') ?? '');
+        }
+      }
+      final txBody = _child(sp, 'txBody');
+      if (txBody != null) {
+        final bodyPr = _child(txBody, 'bodyPr');
+        if (bodyPr != null) {
+          final a = _attr(bodyPr, 'anchor');
+          if (a == 't') tpl.anchor = 1;
+          if (a == 'b') tpl.anchor = 2;
+          if (a == 'ctr') tpl.anchor = 0;
+        }
+        final levels = _parseListStyle(_child(txBody, 'lstStyle'), theme);
+        tpl.levels.addAll(levels);
+      }
+      if (type != null) {
+        (inh.templates['t:$type'] ??= _PhTemplate()).mergeFrom(tpl);
+      }
+      if (idx != null) {
+        (inh.templates['i:$idx'] ??= _PhTemplate()).mergeFrom(tpl);
+      }
+    }
+  }
+
+  Map<int, _LevelStyle> _parseListStyle(XmlElement? lstStyle, Map<String, int> theme) {
+    final result = <int, _LevelStyle>{};
+    if (lstStyle == null) return result;
+    for (final lvl in lstStyle.children.whereType<XmlElement>()) {
+      final m = RegExp(r'^lvl(\d+)pPr$').firstMatch(lvl.name.local);
+      if (m == null) continue;
+      final level = (int.parse(m.group(1)!) - 1).clamp(0, 8);
+      result[level] = _parseLevelStyle(lvl, theme);
+    }
+    return result;
+  }
+
+  _LevelStyle _parseLevelStyle(XmlElement lvlPPr, Map<String, int> theme) {
+    final ls = _LevelStyle();
+    final al = _attr(lvlPPr, 'algn');
+    if (al == 'l') ls.align = 0;
+    if (al == 'ctr') ls.align = 1;
+    if (al == 'r') ls.align = 2;
+    if (al == 'just') ls.align = 3;
+    final marL = double.tryParse(_attr(lvlPPr, 'marL') ?? '');
+    if (marL != null) ls.indent = Units.emuToPx(marL);
+    final marLAttr = double.tryParse(_attr(lvlPPr, 'indent') ?? '');
+    if (marLAttr != null) ls.hanging = Units.emuToPx(marLAttr);
+    if (_child(lvlPPr, 'buNone') != null) {
+      ls.bullet = false;
+    }
+    final buChar = _child(lvlPPr, 'buChar');
+    if (buChar != null) {
+      ls.bullet = true;
+      ls.bulletChar = _attr(buChar, 'char') ?? '•';
+    }
+    if (_child(lvlPPr, 'buAutoNum') != null) {
+      ls.bullet = true;
+      ls.bulletChar = '•';
+    }
+    final spcBef = _child(lvlPPr, 'spcBef');
+    final spcAft = _child(lvlPPr, 'spcAft');
+    final lnSpc = _child(lvlPPr, 'lnSpc');
+    if (spcBef != null) {
+      final pts = _child(spcBef, 'spcPts');
+      final pct = _child(spcBef, 'spcPct');
+      if (pts != null) ls.spaceBeforePt = (double.tryParse(_attr(pts, 'val') ?? '') ?? 0) / 100;
+      if (pct != null) ls.spaceBeforePct = (double.tryParse(_attr(pct, 'val') ?? '') ?? 0) / 100000;
+    }
+    if (spcAft != null) {
+      final pts = _child(spcAft, 'spcPts');
+      final pct = _child(spcAft, 'spcPct');
+      if (pts != null) ls.spaceAfterPt = (double.tryParse(_attr(pts, 'val') ?? '') ?? 0) / 100;
+      if (pct != null) ls.spaceAfterPct = (double.tryParse(_attr(pct, 'val') ?? '') ?? 0) / 100000;
+    }
+    if (lnSpc != null) {
+      final pct = _child(lnSpc, 'spcPct');
+      if (pct != null) {
+        ls.lineSpacing = (double.tryParse(_attr(pct, 'val') ?? '') ?? 100000) / 100000;
+      }
+    }
+    final defRPr = _child(lvlPPr, 'defRPr');
+    if (defRPr != null) {
+      final sz = double.tryParse(_attr(defRPr, 'sz') ?? '');
+      if (sz != null) ls.fontSize = sz / 100;
+      final bv = _attr(defRPr, 'b');
+      if (bv != null) ls.bold = bv == '1' || bv.toLowerCase() == 'true';
+      final sf = _child(defRPr, 'solidFill');
+      if (sf != null) ls.color = _resolveColor(sf, theme);
+      final latin = _child(defRPr, 'latin');
+      final ea = _child(defRPr, 'ea');
+      final face = (ea == null ? null : _attr(ea, 'typeface')) ??
+          (latin == null ? null : _attr(latin, 'typeface'));
+      if (face != null && !face.startsWith('+')) ls.fontFamily = face;
+    }
+    return ls;
   }
 
   static Map<String, int> _readTheme(OoxmlPackage pkg) {
@@ -353,25 +704,91 @@ class PptxFilter extends OfficeFilter {
 
   static int? _resolveColor(XmlElement element, Map<String, int> theme) {
     for (final el in element.descendants.whereType<XmlElement>()) {
+      int? base;
       if (el.name.local == 'srgbClr') {
         final val = _attr(el, 'val');
         if (val != null && RegExp(r'^[0-9A-Fa-f]{6}$').hasMatch(val)) {
-          return 0xFF000000 | int.parse(val, radix: 16);
+          base = 0xFF000000 | int.parse(val, radix: 16);
         }
       } else if (el.name.local == 'schemeClr') {
         final val = _attr(el, 'val');
-        if (val == null) continue;
-        final key = _schemeAlias(val);
-        final c = theme[key] ?? theme[val];
-        if (c != null) return c;
+        if (val != null) {
+          base = theme[_schemeAlias(val)] ?? theme[val];
+        }
       } else if (el.name.local == 'sysClr') {
         final val = _attr(el, 'lastClr') ?? _attr(el, 'val');
         if (val != null && RegExp(r'^[0-9A-Fa-f]{6}$').hasMatch(val)) {
-          return 0xFF000000 | int.parse(val, radix: 16);
+          base = 0xFF000000 | int.parse(val, radix: 16);
         }
       }
+      if (base == null) continue;
+      // Apply common DrawingML color transforms (tint / shade / lumMod / lumOff).
+      int c = base;
+      for (final mod in el.children.whereType<XmlElement>()) {
+        final v = double.tryParse(_attr(mod, 'val') ?? '');
+        if (v == null) continue;
+        final factor = v / 100000;
+        if (mod.name.local == 'tint') {
+          c = _mixColor(c, 0xFFFFFFFF, 1 - factor);
+        } else if (mod.name.local == 'shade') {
+          c = _mixColor(c, 0xFF000000, 1 - factor);
+        } else if (mod.name.local == 'lumMod') {
+          c = _adjustLum(c, factor, 0);
+        } else if (mod.name.local == 'lumOff') {
+          c = _adjustLum(c, 1, v / 100000);
+        }
+      }
+      return c;
     }
     return null;
+  }
+
+  static int _mixColor(int a, int b, double t) {
+    t = t.clamp(0.0, 1.0);
+    int ch(int shift) {
+      final ca = (a >> shift) & 0xFF;
+      final cb = (b >> shift) & 0xFF;
+      return ((ca * (1 - t) + cb * t).round()).clamp(0, 255);
+    }
+    return 0xFF000000 | (ch(16) << 16) | (ch(8) << 8) | ch(0);
+  }
+
+  static int _adjustLum(int color, double mod, double off) {
+    double r = ((color >> 16) & 0xFF) / 255;
+    double g = ((color >> 8) & 0xFF) / 255;
+    double b = (color & 0xFF) / 255;
+    final maxC = math.max(r, math.max(g, b));
+    final minC = math.min(r, math.min(g, b));
+    double l = (maxC + minC) / 2;
+    double h = 0, s = 0;
+    if (maxC != minC) {
+      final d = maxC - minC;
+      s = l > 0.5 ? d / (2 - maxC - minC) : d / (maxC + minC);
+      if (maxC == r) h = (g - b) / d + (g < b ? 6 : 0);
+      else if (maxC == g) h = (b - r) / d + 2;
+      else h = (r - g) / d + 4;
+      h /= 6;
+    }
+    l = (l * mod + off).clamp(0.0, 1.0);
+    double hue2rgb(double p, double q, double t) {
+      if (t < 0) t += 1;
+      if (t > 1) t -= 1;
+      if (t < 1 / 6) return p + (q - p) * 6 * t;
+      if (t < 1 / 2) return q;
+      if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+      return p;
+    }
+    double rr, gg, bb;
+    if (s == 0) {
+      rr = gg = bb = l;
+    } else {
+      final q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+      final p = 2 * l - q;
+      rr = hue2rgb(p, q, h + 1 / 3);
+      gg = hue2rgb(p, q, h);
+      bb = hue2rgb(p, q, h - 1 / 3);
+    }
+    return 0xFF000000 | ((rr * 255).round() << 16) | ((gg * 255).round() << 8) | (bb * 255).round();
   }
 
   static String _schemeAlias(String name) {
@@ -501,6 +918,33 @@ class PptxFilter extends OfficeFilter {
       rows.add(cells);
     }
     if (rows.isEmpty) return;
+    // Default/medium table styles: when the file relies on a table style rather
+    // than explicit cell fills, apply a reasonable approximation (accent header,
+    // banded rows, white text on the header).
+    bool anyFill = false;
+    for (final r in rows) {
+      for (final c in r) {
+        if (c.fill != null) anyFill = true;
+      }
+    }
+    final tblPr = _child(tbl, 'tblPr');
+    final hasStyle = tblPr != null && _child(tblPr, 'tableStyleId') != null;
+    if (!anyFill && hasStyle) {
+      final accent = theme['accent1'] ?? 0xFF4472C4;
+      for (var r = 0; r < rows.length; r++) {
+        for (final c in rows[r]) {
+          if (r == 0) {
+            c.fill = accent;
+            c.color = 0xFFFFFFFF;
+            c.bold = true;
+          } else if (r.isOdd) {
+            c.fill = _mixColor(accent, 0xFFFFFFFF, 0.78);
+          } else {
+            c.fill = _mixColor(accent, 0xFFFFFFFF, 0.90);
+          }
+        }
+      }
+    }
     final w = Units.emuToPx(double.tryParse(_attr(ext ?? frame, 'cx') ?? '0') ?? 0);
     var h = Units.emuToPx(double.tryParse(_attr(ext ?? frame, 'cy') ?? '0') ?? 0);
     if (h <= 0) h = totalHeight;
@@ -784,29 +1228,73 @@ class PptxFilter extends OfficeFilter {
     if (shape.anchor == 1) buffer.write(' anchor="t"');
     if (shape.anchor == 2) buffer.write(' anchor="b"');
     buffer.write('/><a:lstStyle/>');
-    for (final line in shape.text.split('\n')) {
-      buffer.write('<a:p><a:pPr');
-      if (shape.align == 1) buffer.write(' algn="ctr"');
-      if (shape.align == 2) buffer.write(' algn="r"');
-      if (shape.align == 3) buffer.write(' algn="just"');
-      if (shape.bullet) buffer.write(' marL="285750" indent="-285750"');
-      buffer.write('>');
-      if (shape.bullet) buffer.write('<a:buChar char="•"/>');
-      buffer.write('<a:lnSpc><a:spcPct val="${(shape.lineSpacing * 100000).round()}"/></a:lnSpc>');
-      buffer.write('</a:pPr>');
-      if (line.isNotEmpty) {
-        buffer.write('<a:r><a:rPr lang="zh-CN" sz="${(shape.fontSize * 100).round()}"');
-        if (shape.bold) buffer.write(' b="1"');
-        if (shape.italic) buffer.write(' i="1"');
-        if (shape.underline) buffer.write(' u="sng"');
-        buffer.write('><a:solidFill><a:srgbClr val="${colorHex(shape.color)}"/></a:solidFill>'
-            '<a:latin typeface="${esc(shape.fontFamily)}"/>'
-            '<a:ea typeface="${esc(shape.fontFamily)}"/></a:rPr>'
-            '<a:t>${esc(line)}</a:t></a:r>');
-      } else {
-        buffer.write('<a:endParaRPr lang="zh-CN" sz="${(shape.fontSize * 100).round()}"/>');
+
+    void writeRun(String text, {double? size, bool? bold, bool? italic, bool? underline, int? color, String? font}) {
+      buffer.write('<a:r><a:rPr lang="zh-CN" sz="${((size ?? shape.fontSize) * 100).round()}"');
+      if (bold ?? shape.bold) buffer.write(' b="1"');
+      if (italic ?? shape.italic) buffer.write(' i="1"');
+      if (underline ?? shape.underline) buffer.write(' u="sng"');
+      buffer.write('><a:solidFill><a:srgbClr val="${colorHex(color ?? shape.color)}"/></a:solidFill>');
+      final face = font ?? shape.fontFamily;
+      buffer.write('<a:latin typeface="${esc(face)}"/><a:ea typeface="${esc(face)}"/>');
+      buffer.write('</a:rPr><a:t>${esc(text)}</a:t></a:r>');
+    }
+
+    final paragraphs = shape.paragraphs;
+    if (paragraphs != null && paragraphs.isNotEmpty) {
+      for (final p in paragraphs) {
+        buffer.write('<a:p><a:pPr marL="${Units.pxToEmu(p.indent).round()}"');
+        if (p.level > 0) buffer.write(' lvl="${p.level}"');
+        if (p.align == 1) buffer.write(' algn="ctr"');
+        if (p.align == 2) buffer.write(' algn="r"');
+        if (p.align == 3) buffer.write(' algn="just"');
+        buffer.write('>');
+        if (p.bullet) {
+          buffer.write('<a:buFont typeface="Arial"/><a:buChar char="${esc(p.bulletChar)}"/>');
+        } else {
+          buffer.write('<a:buNone/>');
+        }
+        buffer.write('<a:spcBef><a:spcPts val="${(p.spaceBefore * 100).round()}"/></a:spcBef>');
+        buffer.write('<a:spcAft><a:spcPts val="${(p.spaceAfter * 100).round()}"/></a:spcAft>');
+        if (p.lineSpacing > 0) {
+          buffer.write('<a:lnSpc><a:spcPct val="${(p.lineSpacing * 100000).round()}"/></a:lnSpc>');
+        }
+        buffer.write('</a:pPr>');
+        for (final r in p.runs) {
+          if (r.text.contains('\n')) {
+            final parts = r.text.split('\n');
+            for (var i = 0; i < parts.length; i++) {
+              if (i > 0) buffer.write('<a:br/>');
+              if (parts[i].isNotEmpty) {
+                writeRun(parts[i], size: r.fontSize, bold: r.bold, italic: r.italic,
+                    underline: r.underline, color: r.color, font: r.fontFamily);
+              }
+            }
+          } else if (r.text.isNotEmpty) {
+            writeRun(r.text, size: r.fontSize, bold: r.bold, italic: r.italic,
+                underline: r.underline, color: r.color, font: r.fontFamily);
+          }
+        }
+        buffer.write('</a:p>');
       }
-      buffer.write('</a:p>');
+    } else {
+      for (final line in shape.text.split('\n')) {
+        buffer.write('<a:p><a:pPr');
+        if (shape.align == 1) buffer.write(' algn="ctr"');
+        if (shape.align == 2) buffer.write(' algn="r"');
+        if (shape.align == 3) buffer.write(' algn="just"');
+        if (shape.bullet) buffer.write(' marL="285750" indent="-285750"');
+        buffer.write('>');
+        if (shape.bullet) buffer.write('<a:buChar char="•"/>');
+        buffer.write('<a:lnSpc><a:spcPct val="${(shape.lineSpacing * 100000).round()}"/></a:lnSpc>');
+        buffer.write('</a:pPr>');
+        if (line.isNotEmpty) {
+          writeRun(line);
+        } else {
+          buffer.write('<a:endParaRPr lang="zh-CN" sz="${(shape.fontSize * 100).round()}"/>');
+        }
+        buffer.write('</a:p>');
+      }
     }
     buffer.write('</p:txBody></p:sp>');
     return buffer.toString();
@@ -896,5 +1384,86 @@ class PptxFilter extends OfficeFilter {
       }
     }
     return null;
+  }
+}
+
+
+class _LevelStyle {
+  double? fontSize;
+  bool? bold;
+  int? color;
+  int? align;
+  bool? bullet;
+  String? bulletChar;
+  double? indent;
+  double? hanging;
+  double? spaceBeforePt;
+  double? spaceAfterPt;
+  double? spaceBeforePct;
+  double? spaceAfterPct;
+  double? lineSpacing;
+  String? fontFamily;
+
+  void mergeFrom(_LevelStyle? other) {
+    if (other == null) return;
+    fontSize ??= other.fontSize;
+    bold ??= other.bold;
+    color ??= other.color;
+    align ??= other.align;
+    if (other.bullet != null) bullet = other.bullet;
+    if (other.bulletChar != null) bulletChar = other.bulletChar;
+    indent ??= other.indent;
+    hanging ??= other.hanging;
+    spaceBeforePt ??= other.spaceBeforePt;
+    spaceAfterPt ??= other.spaceAfterPt;
+    spaceBeforePct ??= other.spaceBeforePct;
+    spaceAfterPct ??= other.spaceAfterPct;
+    lineSpacing ??= other.lineSpacing;
+    fontFamily ??= other.fontFamily;
+  }
+}
+
+class _PhTemplate {
+  double? x;
+  double? y;
+  double? w;
+  double? h;
+  int? anchor;
+  bool bullet = false;
+  Map<int, _LevelStyle> levels = <int, _LevelStyle>{};
+
+  void mergeFrom(_PhTemplate other) {
+    x ??= other.x;
+    y ??= other.y;
+    w ??= other.w;
+    h ??= other.h;
+    anchor ??= other.anchor;
+    for (final entry in other.levels.entries) {
+      final existing = levels[entry.key];
+      if (existing == null) {
+        levels[entry.key] = entry.value;
+      } else {
+        existing.mergeFrom(entry.value);
+      }
+    }
+  }
+}
+
+class _Inherit {
+  final Map<String, _PhTemplate> templates = <String, _PhTemplate>{};
+  final Map<int, _LevelStyle> titleLevels = <int, _LevelStyle>{};
+  final Map<int, _LevelStyle> bodyLevels = <int, _LevelStyle>{};
+  final Map<int, _LevelStyle> otherLevels = <int, _LevelStyle>{};
+  int? background;
+
+  _PhTemplate? lookup(String type, int? idx) {
+    final byType = templates['t:$type'];
+    final byIdx = idx == null ? null : templates['i:$idx'];
+    if (byType == null) return byIdx;
+    if (byIdx == null) return byType;
+    final merged = _PhTemplate();
+    merged.mergeFrom(byIdx);
+    merged.mergeFrom(byType);
+    return merged;
   }
 }
