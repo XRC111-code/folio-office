@@ -79,13 +79,28 @@ class PptxFilter extends OfficeFilter {
       slideIds.addAll(parts.map((p) => p.replaceFirst('ppt/', '')));
     }
 
+    final theme = _readTheme(pkg);
     presentation.slides.clear();
     var index = 0;
     for (final target in slideIds) {
       final path = target.startsWith('/') ? target.substring(1) : 'ppt/$target';
       final slideXml = pkg.readXml(path);
       if (slideXml == null) continue;
-      presentation.slides.add(_readSlide(slideXml, index++, presentation));
+      final dir = path.contains('/') ? path.substring(0, path.lastIndexOf('/')) : '';
+      final base = path.substring(path.lastIndexOf('/') + 1);
+      final relPath = dir.isEmpty ? '_rels/$base.rels' : '$dir/_rels/$base.rels';
+      final relTargets = <String, String>{};
+      final relDoc = pkg.readXml(relPath);
+      if (relDoc != null) {
+        for (final rel in relDoc.rootElement.children.whereType<XmlElement>()) {
+          if (rel.name.local != 'Relationship') continue;
+          final id = rel.getAttribute('Id');
+          final t = rel.getAttribute('Target');
+          if (id != null && t != null) relTargets[id] = t;
+        }
+      }
+      presentation.slides.add(_readSlide(slideXml, index++, presentation,
+          pkg: pkg, slideDir: dir, relTargets: relTargets, theme: theme));
     }
     if (presentation.slides.isEmpty) presentation.slides.add(Slide(id: 'sl1', layout: SlideLayout.blank));
     presentation.selectedIndex = 0;
@@ -93,13 +108,46 @@ class PptxFilter extends OfficeFilter {
     return presentation;
   }
 
-  Slide _readSlide(XmlDocument doc, int index, Presentation presentation) {
+  Slide _readSlide(
+    XmlDocument doc,
+    int index,
+    Presentation presentation, {
+    OoxmlPackage? pkg,
+    String slideDir = 'ppt/slides',
+    Map<String, String> relTargets = const {},
+    Map<String, int> theme = const {},
+  }) {
     final slide = Slide(id: 'sl${index + 1}', layout: SlideLayout.blank);
+
+    // Slide background (p:cSld/p:bg/p:bgPr or p:bgRef).
+    final cSld = _child(doc.rootElement, 'cSld');
+    final bg = cSld == null ? null : _child(cSld, 'bg');
+    if (bg != null) {
+      final bgPr = _child(bg, 'bgPr');
+      final bgRef = _child(bg, 'bgRef');
+      int? color;
+      if (bgPr != null) {
+        final sf = _child(bgPr, 'solidFill');
+        if (sf != null) color = _resolveColor(sf, theme);
+      } else if (bgRef != null) {
+        color = _resolveColor(bgRef, theme);
+      }
+      if (color != null) slide.background = color;
+    }
+
     final spTree = _first(doc.rootElement, 'spTree');
     final container = spTree ?? doc.rootElement;
     var shapeIndex = 0;
 
     for (final sp in container.children.whereType<XmlElement>()) {
+      if (sp.name.local == 'pic') {
+        _readPicture(slide, sp, pkg, slideDir, relTargets);
+        continue;
+      }
+      if (sp.name.local == 'graphicFrame') {
+        _readGraphicFrame(slide, sp, theme);
+        continue;
+      }
       if (sp.name.local != 'sp') continue;
       shapeIndex++;
       final spPr = _child(sp, 'spPr');
@@ -168,13 +216,25 @@ class PptxFilter extends OfficeFilter {
       if (spPr != null) {
         for (final child in spPr.children.whereType<XmlElement>()) {
           if (child.name.local == 'solidFill') {
-            final color = _srgb(child);
+            final color = _resolveColor(child, theme);
             if (color != null) fill = color;
           } else if (child.name.local == 'ln') {
             final sf = _child(child, 'solidFill');
-            if (sf != null) lineColor = _srgb(sf);
+            if (sf != null) lineColor = _resolveColor(sf, theme);
           }
         }
+      }
+
+      // Rounded-rectangle corner radius: a:avLst/a:gd name="adj" val=1/100000.
+      double cornerRadius = 12;
+      if (kind == ShapeKind.roundRect && prstGeom != null) {
+        final avLst = _child(prstGeom, 'avLst');
+        final gd = avLst == null ? null : _child(avLst, 'gd');
+        final fmla = (gd == null ? null : _attr(gd, 'fmla')) ?? '';
+        final m = RegExp(r'val\s+(-?\d+)').firstMatch(fmla);
+        final adj = m == null ? 16667.0 : (double.tryParse(m.group(1)!) ?? 16667.0);
+        final minSide = math.min(Units.emuToPx(cx), Units.emuToPx(cy));
+        cornerRadius = math.max(0, minSide * adj / 100000);
       }
 
       // Text body
@@ -270,11 +330,189 @@ class PptxFilter extends OfficeFilter {
         anchor: anchor,
         fill: fill,
         lineColor: lineColor,
+        cornerRadius: cornerRadius,
         bullet: bullet,
       ));
     }
     if (slide.shapes.isEmpty) slide.layout = SlideLayout.blank;
     return slide;
+  }
+
+  static Map<String, int> _readTheme(OoxmlPackage pkg) {
+    final result = <String, int>{};
+    final xml = pkg.readXml('ppt/theme/theme1.xml');
+    if (xml == null) return result;
+    final clrScheme = _first(xml.rootElement, 'clrScheme');
+    if (clrScheme == null) return result;
+    for (final slot in clrScheme.children.whereType<XmlElement>()) {
+      final color = _resolveColor(slot, const {});
+      if (color != null) result[slot.name.local] = color;
+    }
+    return result;
+  }
+
+  static int? _resolveColor(XmlElement element, Map<String, int> theme) {
+    for (final el in element.descendants.whereType<XmlElement>()) {
+      if (el.name.local == 'srgbClr') {
+        final val = _attr(el, 'val');
+        if (val != null && RegExp(r'^[0-9A-Fa-f]{6}$').hasMatch(val)) {
+          return 0xFF000000 | int.parse(val, radix: 16);
+        }
+      } else if (el.name.local == 'schemeClr') {
+        final val = _attr(el, 'val');
+        if (val == null) continue;
+        final key = _schemeAlias(val);
+        final c = theme[key] ?? theme[val];
+        if (c != null) return c;
+      } else if (el.name.local == 'sysClr') {
+        final val = _attr(el, 'lastClr') ?? _attr(el, 'val');
+        if (val != null && RegExp(r'^[0-9A-Fa-f]{6}$').hasMatch(val)) {
+          return 0xFF000000 | int.parse(val, radix: 16);
+        }
+      }
+    }
+    return null;
+  }
+
+  static String _schemeAlias(String name) {
+    switch (name) {
+      case 'bg1':
+        return 'lt1';
+      case 'tx1':
+        return 'dk1';
+      case 'bg2':
+        return 'lt2';
+      case 'tx2':
+        return 'dk2';
+      default:
+        return name;
+    }
+  }
+
+  void _readPicture(
+    Slide slide,
+    XmlElement pic,
+    OoxmlPackage? pkg,
+    String slideDir,
+    Map<String, String> relTargets,
+  ) {
+    if (pkg == null) return;
+    final spPr = _child(pic, 'spPr');
+    final xfrm = spPr == null ? null : _child(spPr, 'xfrm');
+    final off = xfrm == null ? null : _child(xfrm, 'off');
+    final ext = xfrm == null ? null : _child(xfrm, 'ext');
+    if (off == null || ext == null) return;
+    final blip = _first(pic, 'blip');
+    final embed = blip == null ? null : _attr(blip, 'embed');
+    if (embed == null) return;
+    final target = relTargets[embed];
+    if (target == null) return;
+    final resolved = _resolvePartPath(slideDir, target);
+    final bytes = pkg.readBytes(resolved);
+    if (bytes == null || bytes.isEmpty) return;
+    slide.images.add(SlideImage(
+      id: 'img${slide.images.length + 1}',
+      bytes: bytes,
+      x: Units.emuToPx(double.tryParse(_attr(off, 'x') ?? '0') ?? 0),
+      y: Units.emuToPx(double.tryParse(_attr(off, 'y') ?? '0') ?? 0),
+      width: math.max(1, Units.emuToPx(double.tryParse(_attr(ext, 'cx') ?? '0') ?? 0)),
+      height: math.max(1, Units.emuToPx(double.tryParse(_attr(ext, 'cy') ?? '0') ?? 0)),
+    ));
+  }
+
+  static String _resolvePartPath(String baseDir, String target) {
+    if (target.startsWith('/')) return target.substring(1);
+    final parts = <String>[];
+    if (baseDir.isNotEmpty) parts.addAll(baseDir.split('/'));
+    for (final seg in target.split('/')) {
+      if (seg.isEmpty || seg == '.') continue;
+      if (seg == '..') {
+        if (parts.isNotEmpty) parts.removeLast();
+      } else {
+        parts.add(seg);
+      }
+    }
+    return parts.join('/');
+  }
+
+  void _readGraphicFrame(Slide slide, XmlElement frame, Map<String, int> theme) {
+    final tbl = _first(frame, 'tbl');
+    if (tbl == null) return;
+    final xfrm = _first(frame, 'xfrm');
+    final off = xfrm == null ? null : _child(xfrm, 'off');
+    final ext = xfrm == null ? null : _child(xfrm, 'ext');
+    final colWidths = <double>[];
+    for (final gc in tbl.children.whereType<XmlElement>()) {
+      if (gc.name.local != 'gridCol') continue;
+      colWidths.add(Units.emuToPx(double.tryParse(_attr(gc, 'w') ?? '0') ?? 0));
+    }
+    final rows = <List<SlideTableCell>>[];
+    var totalHeight = 0.0;
+    for (final tr in tbl.children.whereType<XmlElement>()) {
+      if (tr.name.local != 'tr') continue;
+      totalHeight += Units.emuToPx(double.tryParse(_attr(tr, 'h') ?? '0') ?? 0);
+      final cells = <SlideTableCell>[];
+      for (final tc in tr.children.whereType<XmlElement>()) {
+        if (tc.name.local != 'tc') continue;
+        final cell = SlideTableCell();
+        final tcPr = _child(tc, 'tcPr');
+        if (tcPr != null) {
+          final sf = _child(tcPr, 'solidFill');
+          if (sf != null) cell.fill = _resolveColor(sf, theme);
+          final al = _attr(tcPr, 'anchor');
+          // Cell vertical anchor is ignored by the simple table renderer.
+          if (al == null) {}
+        }
+        final txBody = _child(tc, 'txBody');
+        if (txBody != null) {
+          final buffer = StringBuffer();
+          var firstPara = true;
+          for (final p in txBody.children.whereType<XmlElement>()) {
+            if (p.name.local != 'p') continue;
+            final pPr = _child(p, 'pPr');
+            if (pPr != null && firstPara) {
+              final algn = _attr(pPr, 'algn');
+              if (algn == 'ctr') cell.align = 1;
+              if (algn == 'r') cell.align = 2;
+            }
+            var paraText = StringBuffer();
+            for (final r in p.children.whereType<XmlElement>()) {
+              if (r.name.local != 'r') continue;
+              final rPr = _child(r, 'rPr');
+              if (rPr != null && firstPara && paraText.isEmpty) {
+                final sz = double.tryParse(_attr(rPr, 'sz') ?? '');
+                if (sz != null) cell.fontSize = sz / 100;
+                cell.bold = _attr(rPr, 'b') == '1';
+                final sf = _child(rPr, 'solidFill');
+                if (sf != null) cell.color = _resolveColor(sf, theme);
+              }
+              for (final t in r.children.whereType<XmlElement>()) {
+                if (t.name.local == 't') paraText.write(t.innerText);
+              }
+            }
+            if (!firstPara) buffer.write('\n');
+            buffer.write(paraText.toString());
+            firstPara = false;
+          }
+          cell.text = buffer.toString();
+        }
+        cells.add(cell);
+      }
+      rows.add(cells);
+    }
+    if (rows.isEmpty) return;
+    final w = Units.emuToPx(double.tryParse(_attr(ext ?? frame, 'cx') ?? '0') ?? 0);
+    var h = Units.emuToPx(double.tryParse(_attr(ext ?? frame, 'cy') ?? '0') ?? 0);
+    if (h <= 0) h = totalHeight;
+    slide.tables.add(SlideTable(
+      id: 'tbl${slide.tables.length + 1}',
+      x: Units.emuToPx(double.tryParse(_attr(off ?? frame, 'x') ?? '0') ?? 0),
+      y: Units.emuToPx(double.tryParse(_attr(off ?? frame, 'y') ?? '0') ?? 0),
+      width: math.max(1, w),
+      height: math.max(1, h),
+      columnWidths: colWidths,
+      rows: rows,
+    ));
   }
 
   // ---------------------------------------------------------------------------
@@ -287,21 +525,43 @@ class PptxFilter extends OfficeFilter {
     final writer = OoxmlWriter();
 
     final slideRelIds = <String>[];
+    var mediaIndex = 0;
+    final mediaExts = <String, String>{};
     for (var i = 0; i < presentation.slides.length; i++) {
       final id = 'rId${i + 2}';
       slideRelIds.add(id);
-      writer.addXmlPart(
-        'ppt/slides/slide${i + 1}.xml',
-        _slideXml(presentation.slides[i], presentation),
-        'application/vnd.openxmlformats-officedocument.presentationml.slide+xml',
-      );
-      writer.addRelationships('ppt/slides/_rels/slide${i + 1}.xml.rels', [
+      final slide = presentation.slides[i];
+      final imageRelIds = <String>[];
+      final slideRels = <Map<String, String>>[
         {
           'id': 'rId1',
           'type': 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout',
           'target': '../slideLayouts/slideLayout1.xml',
         },
-      ]);
+      ];
+      for (final image in slide.images) {
+        mediaIndex++;
+        final info = _imageKind(image.bytes);
+        final name = 'image$mediaIndex.${info['ext']}';
+        writer.addBytes('ppt/media/$name', image.bytes);
+        mediaExts[info['ext']!] = info['mime']!;
+        final rid = 'rId${slideRels.length + 1}';
+        imageRelIds.add(rid);
+        slideRels.add({
+          'id': rid,
+          'type': 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image',
+          'target': '../media/$name',
+        });
+      }
+      writer.addXmlPart(
+        'ppt/slides/slide${i + 1}.xml',
+        _slideXml(slide, presentation, imageRelIds),
+        'application/vnd.openxmlformats-officedocument.presentationml.slide+xml',
+      );
+      writer.addRelationships('ppt/slides/_rels/slide${i + 1}.xml.rels', slideRels);
+    }
+    for (final entry in mediaExts.entries) {
+      writer.addDefaultExtension(entry.key, entry.value);
     }
 
     writer.addXmlPart(
@@ -397,7 +657,76 @@ class PptxFilter extends OfficeFilter {
     return buffer.toString();
   }
 
-  String _slideXml(Slide slide, Presentation presentation) {
+  Map<String, String> _imageKind(Uint8List bytes) {
+    if (bytes.length > 8 && bytes[0] == 0x89 && bytes[1] == 0x50) {
+      return {'ext': 'png', 'mime': 'image/png'};
+    }
+    if (bytes.length > 3 && bytes[0] == 0xFF && bytes[1] == 0xD8) {
+      return {'ext': 'jpeg', 'mime': 'image/jpeg'};
+    }
+    if (bytes.length > 3 && bytes[0] == 0x47 && bytes[1] == 0x49) {
+      return {'ext': 'gif', 'mime': 'image/gif'};
+    }
+    return {'ext': 'png', 'mime': 'image/png'};
+  }
+
+  String _pictureXml(SlideImage image, String rid, int id) {
+    return '<p:pic><p:nvPicPr><p:cNvPr id="$id" name="Picture $id"/>'
+        '<p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>'
+        '<p:blipFill><a:blip r:embed="$rid"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>'
+        '<p:spPr><a:xfrm><a:off x="${Units.pxToEmu(image.x)}" y="${Units.pxToEmu(image.y)}"/>'
+        '<a:ext cx="${Units.pxToEmu(math.max(1, image.width))}" cy="${Units.pxToEmu(math.max(1, image.height))}"/>'
+        '</a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>';
+  }
+
+  String _tableXml(SlideTable table, int id) {
+    final cols = table.columnWidths.isEmpty
+        ? table.rows.fold<int>(1, (a, r) => math.max(a, r.length))
+        : table.columnWidths.length;
+    final widths = <double>[
+      for (var c = 0; c < cols; c++)
+        c < table.columnWidths.length && table.columnWidths[c] > 0
+            ? table.columnWidths[c]
+            : table.width / cols,
+    ];
+    final rowHeight = table.rows.isEmpty ? table.height : table.height / table.rows.length;
+    final buffer = StringBuffer('<p:graphicFrame><p:nvGraphicFramePr>'
+        '<p:cNvPr id="$id" name="Table $id"/>'
+        '<p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/>'
+        '</p:nvGraphicFramePr><p:xfrm><a:off x="${Units.pxToEmu(table.x)}" y="${Units.pxToEmu(table.y)}"/>'
+        '<a:ext cx="${Units.pxToEmu(math.max(1, table.width))}" cy="${Units.pxToEmu(math.max(1, table.height))}"/>'
+        '</p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">'
+        '<a:tbl><a:tblPr firstRow="1"/><a:tblGrid>');
+    for (final w in widths) {
+      buffer.write('<a:gridCol w="${Units.pxToEmu(w)}"/>');
+    }
+    buffer.write('</a:tblGrid>');
+    for (var r = 0; r < table.rows.length; r++) {
+      buffer.write('<a:tr h="${Units.pxToEmu(rowHeight)}">');
+      for (var c = 0; c < cols; c++) {
+        final cell = c < table.rows[r].length ? table.rows[r][c] : SlideTableCell();
+        final algn = cell.align == 1 ? ' algn="ctr"' : (cell.align == 2 ? ' algn="r"' : '');
+        buffer.write('<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr$algn/>');
+        if (cell.text.isNotEmpty) {
+          buffer.write('<a:r><a:rPr lang="zh-CN" sz="${(cell.fontSize * 100).round()}"'
+              '${cell.bold ? ' b="1"' : ''}>'
+              '<a:solidFill><a:srgbClr val="${colorHex(cell.color ?? 0xFF1F2937)}"/></a:solidFill>'
+              '<a:latin typeface="微软雅黑"/><a:ea typeface="微软雅黑"/></a:rPr>'
+              '<a:t>${esc(cell.text)}</a:t></a:r>');
+        }
+        buffer.write('</a:p></a:txBody><a:tcPr anchor="ctr">');
+        if (cell.fill != null) {
+          buffer.write('<a:solidFill><a:srgbClr val="${colorHex(cell.fill)}"/></a:solidFill>');
+        }
+        buffer.write('</a:tcPr></a:tc>');
+      }
+      buffer.write('</a:tr>');
+    }
+    buffer.write('</a:tbl></a:graphicData></a:graphic></p:graphicFrame>');
+    return buffer.toString();
+  }
+
+  String _slideXml(Slide slide, Presentation presentation, List<String> imageRelIds) {
     final buffer = StringBuffer()
       ..write('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
       ..write('<p:sld xmlns:a="$_aNs" xmlns:r="$_rNs2" xmlns:p="$_pNs"><p:cSld>')
@@ -407,6 +736,12 @@ class PptxFilter extends OfficeFilter {
         '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/>'
         '<a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>');
     var id = 2;
+    for (var i = 0; i < slide.images.length && i < imageRelIds.length; i++) {
+      buffer.write(_pictureXml(slide.images[i], imageRelIds[i], id++));
+    }
+    for (final table in slide.tables) {
+      buffer.write(_tableXml(table, id++));
+    }
     for (final shape in slide.shapes) {
       buffer.write(_shapeXml(shape, id++));
     }

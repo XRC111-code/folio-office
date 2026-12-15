@@ -142,6 +142,11 @@ class WriterLayout {
       final rows = math.max(1, block.rows.length);
       return rows * tableRowHeight * zoom + 2;
     }
+    if (block is ImageBlock) {
+      final w = block.width * zoom;
+      final scale = w > width && w > 0 ? width / w : 1.0;
+      return block.height * zoom * scale + 8 * zoom;
+    }
     if (block is! ParagraphBlock) return 0;
     final span = buildParagraphSpan(block, document, zoom: zoom);
     final painter = TextPainter(

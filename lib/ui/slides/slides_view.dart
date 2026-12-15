@@ -211,7 +211,12 @@ class SlideCanvas extends StatelessWidget {
     return Container(
       color: Color(slide.background),
       child: Stack(
+        clipBehavior: Clip.hardEdge,
         children: [
+          for (final image in slide.images)
+            _SlidePicture(image: image, scale: scale),
+          for (final table in slide.tables)
+            _SlideTableItem(table: table, scale: scale),
           for (final shape in slide.shapes)
             _ShapeItem(
               key: ValueKey<String>('${slide.id}-${shape.id}'),
@@ -223,6 +228,103 @@ class SlideCanvas extends StatelessWidget {
               editing: controller?.editingShapeId == shape.id,
             ),
         ],
+      ),
+    );
+  }
+}
+
+class _SlidePicture extends StatelessWidget {
+  const _SlidePicture({required this.image, required this.scale});
+
+  final SlideImage image;
+  final double scale;
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned(
+      left: image.x * scale,
+      top: image.y * scale,
+      width: math.max(1, image.width * scale),
+      height: math.max(1, image.height * scale),
+      child: Image.memory(
+        image.bytes,
+        fit: BoxFit.fill,
+        gaplessPlayback: true,
+        errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+      ),
+    );
+  }
+}
+
+class _SlideTableItem extends StatelessWidget {
+  const _SlideTableItem({required this.table, required this.scale});
+
+  final SlideTable table;
+  final double scale;
+
+  @override
+  Widget build(BuildContext context) {
+    final cols = table.rows.fold<int>(1, (a, r) => math.max(a, r.length));
+    final rawWidths = <double>[
+      for (var c = 0; c < cols; c++)
+        c < table.columnWidths.length && table.columnWidths[c] > 0 ? table.columnWidths[c] : 1,
+    ];
+    final total = rawWidths.fold<double>(0, (a, b) => a + b);
+    final factor = total > 0 ? table.width / total : 1;
+    return Positioned(
+      left: table.x * scale,
+      top: table.y * scale,
+      width: math.max(1, table.width * scale),
+      height: math.max(1, table.height * scale),
+      child: Column(
+        children: [
+          for (var r = 0; r < table.rows.length; r++)
+            Expanded(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (var c = 0; c < cols; c++)
+                    SizedBox(
+                      width: rawWidths[c] * factor * scale,
+                      child: _tableCell(
+                        c < table.rows[r].length
+                            ? table.rows[r][c]
+                            : SlideTableCell(),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _tableCell(SlideTableCell cell) {
+    final align = cell.align == 1
+        ? TextAlign.center
+        : cell.align == 2
+            ? TextAlign.right
+            : TextAlign.left;
+    return Container(
+      decoration: BoxDecoration(
+        color: cell.fill == null ? null : Color(cell.fill!),
+        border: Border.all(color: const Color(0xFFD0D7E3), width: 0.8 * scale),
+      ),
+      padding: EdgeInsets.symmetric(horizontal: 8 * scale, vertical: 3 * scale),
+      alignment: Alignment.centerLeft,
+      child: Text(
+        cell.text,
+        textAlign: align,
+        maxLines: 1,
+        overflow: TextOverflow.clip,
+        style: TextStyle(
+          fontSize: math.max(1, cell.fontSize * scale),
+          color: Color(cell.color ?? 0xFF1F2937),
+          fontWeight: cell.bold ? FontWeight.w700 : FontWeight.w400,
+          fontFamily: '微软雅黑',
+          fontFamilyFallback: const ['Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', 'Noto Sans CJK SC'],
+        ),
       ),
     );
   }
@@ -260,10 +362,10 @@ class _ShapeItem extends StatelessWidget {
     } else {
       content = Align(
         alignment: shape.anchor == 1
-            ? Alignment.topCenter
+            ? Alignment.topLeft
             : shape.anchor == 2
-                ? Alignment.bottomCenter
-                : Alignment.center,
+                ? Alignment.bottomLeft
+                : Alignment.centerLeft,
         child: Text(
           text,
           textAlign: shape.align == 1
@@ -295,10 +397,9 @@ class _ShapeItem extends StatelessWidget {
             ? BorderRadius.circular(shape.cornerRadius * scale)
             : BorderRadius.zero,
       ),
-      padding: EdgeInsets.symmetric(
-        horizontal: shape.kind == ShapeKind.text ? 4 * scale : 12 * scale,
-        vertical: 6 * scale,
-      ),
+      padding: shape.kind == ShapeKind.text
+          ? EdgeInsets.zero
+          : EdgeInsets.symmetric(horizontal: 12 * scale, vertical: 6 * scale),
       child: shape.kind == ShapeKind.line && !editing
           ? Container(color: Color(shape.color))
           : ClipRect(child: content),

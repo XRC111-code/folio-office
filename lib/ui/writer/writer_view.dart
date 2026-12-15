@@ -281,6 +281,23 @@ class _BlockView extends StatelessWidget {
       return _TableEditor(
           table: block, document: controller.document, zoom: zoom);
     }
+    if (block is ImageBlock) {
+      final w = math.min(block.width * zoom, placed.width);
+      final h = block.width > 0 ? block.height * zoom * (w / (block.width * zoom)) : block.height * zoom;
+      return Center(
+        child: Padding(
+          padding: EdgeInsets.only(bottom: 4 * zoom),
+          child: Image.memory(
+            block.bytes,
+            width: math.max(1, w),
+            height: math.max(1, h),
+            fit: BoxFit.contain,
+            gaplessPlayback: true,
+            errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+          ),
+        ),
+      );
+    }
     final paragraph = block as ParagraphBlock;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -441,50 +458,64 @@ class _TableEditor extends StatelessWidget {
         : table.rows
             .map((r) => r.length)
             .fold<int>(1, (a, b) => math.max(a, b));
+    final widths = table.columnWidthsPt;
+    final hasWidths = widths != null && widths.length >= columnCount && widths.fold<double>(0, (a, b) => a + b) > 0;
     final rowHeight = WriterLayout.tableRowHeight * zoom;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         for (var r = 0; r < table.rows.length; r++)
           SizedBox(
-            height: rowHeight * (r == 0 ? 1.05 : 1),
+            height: rowHeight * (r == 0 ? 1.15 : 1),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 for (var c = 0; c < columnCount; c++)
-                  Expanded(
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: r == 0 && table.headerRow
-                            ? const Color(0xFFEDF2FB)
-                            : Colors.white,
-                        border: const Border(
-                          left:
-                              BorderSide(color: Color(0xFFBFC8D6), width: 0.8),
-                          top: BorderSide(color: Color(0xFFBFC8D6), width: 0.8),
-                          right:
-                              BorderSide(color: Color(0xFFBFC8D6), width: 0.8),
-                          bottom:
-                              BorderSide(color: Color(0xFFBFC8D6), width: 0.8),
-                        ),
-                      ),
-                      padding: EdgeInsets.symmetric(horizontal: 6 * zoom),
-                      alignment: Alignment.centerLeft,
-                      child: _CellField(
-                        key: ValueKey<String>('${table.id}-$r-$c'),
-                        table: table,
-                        row: r,
-                        col: c,
-                        document: document,
-                        zoom: zoom,
-                        bold: r == 0 && table.headerRow,
-                      ),
-                    ),
-                  ),
+                  if (hasWidths)
+                    Expanded(
+                      flex: math.max(1, (widths[c] * 10).round()),
+                      child: _tableCell(r, c, columnCount),
+                    )
+                  else
+                    Expanded(child: _tableCell(r, c, columnCount)),
               ],
             ),
           ),
       ],
+    );
+  }
+
+  Widget _tableCell(int r, int c, int columnCount) {
+    final cell = c < table.rows[r].length ? table.rows[r][c] : TableCellData();
+    final isHeader = r == 0 && table.headerRow;
+    final fill = cell.fill ?? (isHeader ? 0xFFEDF2FB : 0xFFFFFFFF);
+    return Container(
+      decoration: BoxDecoration(
+        color: Color(fill),
+        border: const Border(
+          left: BorderSide(color: Color(0xFFBFC8D6), width: 0.8),
+          top: BorderSide(color: Color(0xFFBFC8D6), width: 0.8),
+          right: BorderSide(color: Color(0xFFBFC8D6), width: 0.8),
+          bottom: BorderSide(color: Color(0xFFBFC8D6), width: 0.8),
+        ),
+      ),
+      padding: EdgeInsets.symmetric(horizontal: 6 * zoom),
+      alignment: cell.align == 1
+          ? Alignment.center
+          : cell.align == 2
+              ? Alignment.centerRight
+              : Alignment.centerLeft,
+      child: _CellField(
+        key: ValueKey<String>('${table.id}-$r-$c'),
+        table: table,
+        row: r,
+        col: c,
+        document: document,
+        zoom: zoom,
+        bold: cell.bold || isHeader,
+        color: cell.color,
+        align: cell.align,
+      ),
     );
   }
 }
@@ -498,6 +529,8 @@ class _CellField extends StatelessWidget {
     required this.document,
     required this.zoom,
     required this.bold,
+    this.color,
+    this.align = 0,
   }) : super(key: key);
 
   final TableBlock table;
@@ -506,6 +539,8 @@ class _CellField extends StatelessWidget {
   final TextDocument document;
   final double zoom;
   final bool bold;
+  final int? color;
+  final int align;
 
   @override
   Widget build(BuildContext context) {
@@ -514,7 +549,15 @@ class _CellField extends StatelessWidget {
     return TextFormField(
       initialValue: cell.text,
       style: Wps.base(
-          size: 11 * zoom, weight: bold ? FontWeight.w600 : FontWeight.w400),
+        size: 10.5 * zoom,
+        color: color == null ? Wps.text : Color(color!),
+        weight: bold ? FontWeight.w600 : FontWeight.w400,
+      ),
+      textAlign: align == 1
+          ? TextAlign.center
+          : align == 2
+              ? TextAlign.right
+              : TextAlign.left,
       decoration: const InputDecoration(
         isCollapsed: true,
         border: InputBorder.none,

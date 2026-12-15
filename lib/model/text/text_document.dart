@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import '../../core/document.dart';
 import '../../core/units.dart';
@@ -206,6 +208,7 @@ abstract class DocBlock {
   static DocBlock fromJson(Map<String, dynamic> json) {
     final type = json['t'] as String? ?? 'p';
     if (type == 'table') return TableBlock.fromJson(json);
+    if (type == 'image') return ImageBlock.fromJson(json);
     return ParagraphBlock.fromJson(json);
   }
 }
@@ -368,16 +371,80 @@ class ParagraphBlock extends DocBlock {
 }
 
 class TableCellData {
-  TableCellData({this.text = ''});
+  TableCellData({
+    this.text = '',
+    this.fill,
+    this.color,
+    this.bold = false,
+    this.align = 0,
+  });
 
   String text;
 
-  Map<String, dynamic> toJson() => {'x': text};
+  /// Cell background color (ARGB), null = default/white.
+  int? fill;
 
-  static TableCellData fromJson(Map<String, dynamic> json) =>
-      TableCellData(text: json['x'] as String? ?? '');
+  /// Text color (ARGB), null = document default.
+  int? color;
+  bool bold;
 
-  TableCellData copy() => TableCellData(text: text);
+  /// 0 left, 1 center, 2 right.
+  int align;
+
+  Map<String, dynamic> toJson() => {
+        'x': text,
+        if (fill != null) 'f': fill,
+        if (color != null) 'c': color,
+        if (bold) 'b': 1,
+        if (align != 0) 'al': align,
+      };
+
+  static TableCellData fromJson(Map<String, dynamic> json) => TableCellData(
+        text: json['x'] as String? ?? '',
+        fill: json['f'] as int?,
+        color: json['c'] as int?,
+        bold: json['b'] == 1,
+        align: (json['al'] as int?) ?? 0,
+      );
+
+  TableCellData copy() => TableCellData.fromJson(toJson());
+}
+
+/// Inline raster image (from word/media/*). Sizes are in CSS pixels at 96 dpi.
+class ImageBlock extends DocBlock {
+  ImageBlock({
+    required String id,
+    required this.bytes,
+    required this.width,
+    required this.height,
+    this.name = '',
+  }) : super(id);
+
+  Uint8List bytes;
+  double width;
+  double height;
+  String name;
+
+  @override
+  String get plainText => '';
+
+  @override
+  Map<String, dynamic> toJson() => {
+        't': 'image',
+        'id': id,
+        'n': name,
+        'w': width,
+        'h': height,
+        'd': base64Encode(bytes),
+      };
+
+  static ImageBlock fromJson(Map<String, dynamic> json) => ImageBlock(
+        id: json['id'] as String,
+        bytes: base64Decode(json['d'] as String? ?? ''),
+        width: (json['w'] as num?)?.toDouble() ?? 200,
+        height: (json['h'] as num?)?.toDouble() ?? 150,
+        name: json['n'] as String? ?? '',
+      );
 }
 
 class TableBlock extends DocBlock {

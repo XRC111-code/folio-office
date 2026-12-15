@@ -54,13 +54,22 @@ class DocxFilter extends OfficeFilter {
     if (documentXml == null) throw const FormatException('缺少 word/document.xml');
 
     final doc = TextDocument(title: probe.baseName);
-    final styleMap = _readStyles(pkg);
+    final styles = _readStyles(pkg);
+    final rels = _readRels(pkg, 'word/_rels/document.xml.rels');
     final body = _firstLocal(documentXml.rootElement, 'body');
     if (body != null) {
       for (final child in body.children.whereType<XmlElement>()) {
         switch (child.name.local) {
           case 'p':
-            doc.blocks.add(_readParagraph(child, styleMap));
+            final image = _readImage(child, pkg, rels);
+            if (image != null) doc.blocks.add(image);
+            final paragraph = _readParagraph(child, styles);
+            final onlyDrawing = image != null && paragraph.text.trim().isEmpty;
+            if (!onlyDrawing && paragraph.type != BlockType.pageBreak) {
+              doc.blocks.add(paragraph);
+            } else if (paragraph.type == BlockType.pageBreak) {
+              doc.blocks.add(paragraph);
+            }
             break;
           case 'tbl':
             doc.blocks.add(_readTable(child));
@@ -78,32 +87,124 @@ class DocxFilter extends OfficeFilter {
     return doc;
   }
 
-  Map<String, String> _readStyles(OoxmlPackage pkg) {
-    final result = <String, String>{};
+  _DocxStyles _readStyles(OoxmlPackage pkg) {
+    final result = _DocxStyles();
     final styles = pkg.readXml('word/styles.xml');
-    if (styles == null) return result;
-    for (final style in styles.rootElement.children.whereType<XmlElement>()) {
-      if (style.name.local != 'style') continue;
-      final id = _attrVal(style, 'styleId');
-      if (id == null) continue;
-      final nameEl = _childLocal(style, 'name');
-      final name = nameEl == null ? id : (_attrVal(nameEl, 'val') ?? id);
-      result[id] = name;
+    if (styles != null) {
+      for (final style in styles.rootElement.children.whereType<XmlElement>()) {
+        if (style.name.local != 'style') continue;
+        final id = _attrVal(style, 'styleId');
+        if (id == null) continue;
+        final nameEl = _childLocal(style, 'name');
+        final name = nameEl == null ? id : (_attrVal(nameEl, 'val') ?? id);
+        result.names[id] = name;
+        final pPr = _childLocal(style, 'pPr');
+        final numPr = pPr == null ? null : _childLocal(pPr, 'numPr');
+        if (numPr != null) {
+          final numId = _attrVal(_childLocal(numPr, 'numId') ?? numPr, 'val');
+          if (numId != null) result.styleNumIds[id] = numId;
+        }
+      }
+    }
+    // numbering.xml: numId -> abstractNumId -> per-level numFmt.
+    final numbering = pkg.readXml('word/numbering.xml');
+    if (numbering != null) {
+      final abstract = <String, Map<int, String>>{};
+      for (final el in numbering.rootElement.children.whereType<XmlElement>()) {
+        if (el.name.local != 'abstractNum') continue;
+        final aid = _attrVal(el, 'abstractNumId');
+        if (aid == null) continue;
+        final levels = <int, String>{};
+        for (final lvl in el.children.whereType<XmlElement>()) {
+          if (lvl.name.local != 'lvl') continue;
+          final ilvl = int.tryParse(_attrVal(lvl, 'ilvl') ?? '0') ?? 0;
+          final fmtEl = _childLocal(lvl, 'numFmt');
+          levels[ilvl] = fmtEl == null ? 'decimal' : (_attrVal(fmtEl, 'val') ?? 'decimal');
+        }
+        abstract[aid] = levels;
+      }
+      for (final el in numbering.rootElement.children.whereType<XmlElement>()) {
+        if (el.name.local != 'num') continue;
+        final numId = _attrVal(el, 'numId');
+        final aidEl = _childLocal(el, 'abstractNumId');
+        final aid = aidEl == null ? null : _attrVal(aidEl, 'val');
+        if (numId != null && aid != null && abstract.containsKey(aid)) {
+          result.numFormats[numId] = abstract[aid]!;
+        }
+      }
     }
     return result;
   }
 
-  ParagraphBlock _readParagraph(XmlElement p, Map<String, String> styleMap) {
+  Map<String, String> _readRels(OoxmlPackage pkg, String path) {
+    final result = <String, String>{};
+    final doc = pkg.readXml(path);
+    if (doc == null) return result;
+    for (final rel in doc.rootElement.children.whereType<XmlElement>()) {
+      if (rel.name.local != 'Relationship') continue;
+      final id = rel.getAttribute('Id');
+      final target = rel.getAttribute('Target');
+      if (id != null && target != null) result[id] = target;
+    }
+    return result;
+  }
+
+  ImageBlock? _readImage(XmlElement p, OoxmlPackage pkg, Map<String, String> rels) {
+    for (final drawing in p.descendants.whereType<XmlElement>()) {
+      if (drawing.name.local != 'drawing') continue;
+      String? embed;
+      double cx = 0, cy = 0;
+      for (final el in drawing.descendants.whereType<XmlElement>()) {
+        if (el.name.local == 'blip') embed ??= _attrAny(el, 'embed');
+        if (el.name.local == 'extent') {
+          cx = double.tryParse(_attrAny(el, 'cx') ?? '0') ?? 0;
+          cy = double.tryParse(_attrAny(el, 'cy') ?? '0') ?? 0;
+        }
+      }
+      if (embed == null) continue;
+      final target = rels[embed];
+      if (target == null) continue;
+      final part = target.startsWith('/')
+          ? target.substring(1)
+          : (target.startsWith('media/') ? 'word/$target' : 'word/$target');
+      final bytes = pkg.readBytes(part);
+      if (bytes == null || bytes.isEmpty) continue;
+      return ImageBlock(
+        id: newBlockId(),
+        bytes: bytes,
+        width: Units.emuToPx(cx > 0 ? cx : 914400),
+        height: Units.emuToPx(cy > 0 ? cy : 914400),
+        name: target.split('/').last,
+      );
+    }
+    return null;
+  }
+
+  static String? _attrAny(XmlElement el, String local) {
+    for (final a in el.attributes) {
+      if (a.name.local == local) return a.value;
+    }
+    return null;
+  }
+
+  ParagraphBlock _readParagraph(XmlElement p, _DocxStyles styles) {
     final block = ParagraphBlock(id: newBlockId());
     final pPr = _childLocal(p, 'pPr');
     var headingLevel = 0;
     var numId = '';
+    String styleName = '';
     if (pPr != null) {
+      if (_childLocal(pPr, 'pageBreakBefore') != null) {
+        final v = _attrVal(_childLocal(pPr, 'pageBreakBefore')!, 'val') ?? 'true';
+        if (v != '0' && v != 'false') block.pageBreakBefore = true;
+      }
       final pStyle = _childLocal(pPr, 'pStyle');
       if (pStyle != null) {
         final id = _attrVal(pStyle, 'val');
         if (id != null) {
-          final name = styleMap[id] ?? id;
+          final name = styles.names[id] ?? id;
+          styleName = name;
+          numId = styles.styleNumIds[id] ?? '';
           final match = RegExp(r'(?:heading|标题)\s*([1-3])', caseSensitive: false).firstMatch(name) ??
               RegExp(r'([1-3])').firstMatch(id);
           if (match != null && (name.toLowerCase().contains('head') || name.contains('标题') || id.toLowerCase().contains('heading'))) {
@@ -149,13 +250,15 @@ class DocxFilter extends OfficeFilter {
       }
       final numPr = _childLocal(pPr, 'numPr');
       if (numPr != null) {
-        numId = _attrVal(_childLocal(numPr, 'numId') ?? numPr, 'val') ?? '';
+        final directNumId = _attrVal(_childLocal(numPr, 'numId') ?? numPr, 'val');
+        if (directNumId != null && directNumId.isNotEmpty) numId = directNumId;
         final ilvl = double.tryParse(_attrVal(_childLocal(numPr, 'ilvl') ?? numPr, 'val') ?? '');
         if (ilvl != null) block.listLevel = ilvl.toInt();
       }
     }
 
     // Runs
+    var sawPageBreak = false;
     final buffer = StringBuffer();
     final runs = <StyleRun>[];
     for (final node in p.descendants.whereType<XmlElement>()) {
@@ -169,6 +272,13 @@ class DocxFilter extends OfficeFilter {
               buffer.write(child.innerText);
               break;
             case 'br':
+              final type = _attrVal(child, 'type');
+              if (type == 'page') {
+                sawPageBreak = true;
+              } else {
+                buffer.write('\n');
+              }
+              break;
             case 'cr':
               buffer.write('\n');
               break;
@@ -197,14 +307,29 @@ class DocxFilter extends OfficeFilter {
     block.runs.addAll(runs);
     block.normalize();
 
+    if (sawPageBreak && block.text.trim().isEmpty) {
+      block.type = BlockType.pageBreak;
+      return block;
+    }
+    final lowerName = styleName.toLowerCase();
+    final styleIsBullet = lowerName.contains('list bullet') ||
+        lowerName.contains('listbullet') ||
+        styleName.contains('项目符号') ||
+        styleName.contains('项目列表');
+    final styleIsNumber = lowerName.contains('list number') ||
+        lowerName.contains('listnumber') ||
+        styleName.contains('编号') ||
+        styleName.contains('编号列表');
     if (headingLevel == 1) {
       block.type = BlockType.heading1;
     } else if (headingLevel == 2) {
       block.type = BlockType.heading2;
     } else if (headingLevel == 3) {
       block.type = BlockType.heading3;
-    } else if (numId.isNotEmpty) {
-      block.type = block.text.trimLeft().startsWith('•') ? BlockType.bullet : BlockType.numbered;
+    } else if (numId.isNotEmpty || styleIsBullet || styleIsNumber) {
+      final fmt = styles.numFormats[numId]?[block.listLevel];
+      final isBullet = fmt == 'bullet' || styleIsBullet || block.text.trimLeft().startsWith('•');
+      block.type = isBullet ? BlockType.bullet : BlockType.numbered;
     }
     if (block.base.fontSize == null) {
       block.base = block.base.copyWith(fontSize: _defaultSizeFor(block.type));
@@ -262,25 +387,73 @@ class DocxFilter extends OfficeFilter {
 
   TableBlock _readTable(XmlElement tbl) {
     final rows = <List<TableCellData>>[];
+    final colWidths = <double>[];
+    final grid = _childLocal(tbl, 'tblGrid');
+    if (grid != null) {
+      for (final col in grid.children.whereType<XmlElement>()) {
+        if (col.name.local != 'gridCol') continue;
+        final w = double.tryParse(_attrVal(col, 'w') ?? '');
+        if (w != null) colWidths.add(w / 20);
+      }
+    }
     for (final tr in tbl.children.whereType<XmlElement>()) {
       if (tr.name.local != 'tr') continue;
       final cells = <TableCellData>[];
       for (final tc in tr.children.whereType<XmlElement>()) {
         if (tc.name.local != 'tc') continue;
-        final buffer = StringBuffer();
-        for (final p in tc.descendants.whereType<XmlElement>()) {
-          if (p.name.local == 'p') {
-            if (buffer.isNotEmpty) buffer.write('\n');
-            for (final t in p.descendants.whereType<XmlElement>()) {
-              if (t.name.local == 't') buffer.write(t.innerText);
-            }
+        final cell = TableCellData();
+        final tcPr = _childLocal(tc, 'tcPr');
+        if (tcPr != null) {
+          final shd = _childLocal(tcPr, 'shd');
+          final fill = shd == null ? null : _attrVal(shd, 'fill');
+          if (fill != null && RegExp(r'^[0-9A-Fa-f]{6}$').hasMatch(fill)) {
+            cell.fill = 0xFF000000 | int.parse(fill, radix: 16);
           }
         }
-        cells.add(TableCellData(text: buffer.toString()));
+        final buffer = StringBuffer();
+        var firstPara = true;
+        for (final p in tc.descendants.whereType<XmlElement>()) {
+          if (p.name.local != 'p') continue;
+          if (!firstPara) buffer.write('\n');
+          final pPr = _childLocal(p, 'pPr');
+          if (pPr != null && firstPara) {
+            final jc = _childLocal(pPr, 'jc');
+            final v = jc == null ? null : _attrVal(jc, 'val');
+            if (v == 'center') cell.align = 1;
+            if (v == 'right' || v == 'end') cell.align = 2;
+          }
+          for (final t in p.descendants.whereType<XmlElement>()) {
+            if (t.name.local != 'r') continue;
+            final rPr = _childLocal(t, 'rPr');
+            if (rPr != null && firstPara && buffer.isEmpty) {
+              final b = _childLocal(rPr, 'b');
+              if (b != null) {
+                final v = _attrVal(b, 'val') ?? 'true';
+                cell.bold = v != '0' && v.toLowerCase() != 'false';
+              }
+              final c = _childLocal(rPr, 'color');
+              final cv = c == null ? null : _attrVal(c, 'val');
+              if (cv != null && RegExp(r'^[0-9A-Fa-f]{6}$').hasMatch(cv)) {
+                cell.color = 0xFF000000 | int.parse(cv, radix: 16);
+              }
+            }
+            for (final tEl in t.children.whereType<XmlElement>()) {
+              if (tEl.name.local == 't') buffer.write(tEl.innerText);
+            }
+          }
+          firstPara = false;
+        }
+        cell.text = buffer.toString();
+        cells.add(cell);
       }
       rows.add(cells);
     }
-    return TableBlock(id: newBlockId(), rows: rows, headerRow: rows.length > 1);
+    return TableBlock(
+      id: newBlockId(),
+      rows: rows,
+      columnWidthsPt: colWidths.isEmpty ? null : colWidths,
+      headerRow: rows.length > 1,
+    );
   }
 
   void _readSection(XmlElement sectPr, TextDocument doc) {
@@ -327,9 +500,30 @@ class DocxFilter extends OfficeFilter {
     final doc = document as TextDocument;
     final writer = OoxmlWriter();
 
+    final imageParts = <Map<String, String>>[];
+    final mediaExts = <String, String>{};
+    var mediaIndex = 0;
+    for (final block in doc.blocks) {
+      if (block is! ImageBlock) continue;
+      mediaIndex++;
+      final info = _imageKind(block.bytes);
+      final name = 'image$mediaIndex.${info['ext']}';
+      final path = 'word/media/$name';
+      writer.addBytes(path, block.bytes);
+      mediaExts[info['ext']!] = info['mime']!;
+      imageParts.add({
+        'id': 'rId${imageParts.length + 3}',
+        'type': 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image',
+        'target': 'media/$name',
+      });
+    }
+    for (final entry in mediaExts.entries) {
+      writer.addDefaultExtension(entry.key, entry.value);
+    }
+
     writer.addXmlPart(
       'word/document.xml',
-      _documentXml(doc),
+      _documentXml(doc, imageParts),
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml',
     );
     writer.addXmlPart(
@@ -371,20 +565,61 @@ class DocxFilter extends OfficeFilter {
         'type': 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering',
         'target': 'numbering.xml',
       },
+      ...imageParts,
     ]);
     return writer.encode();
   }
 
-  String _documentXml(TextDocument doc) {
+  Map<String, String> _imageKind(Uint8List bytes) {
+    if (bytes.length > 8 && bytes[0] == 0x89 && bytes[1] == 0x50) {
+      return {'ext': 'png', 'mime': 'image/png'};
+    }
+    if (bytes.length > 3 && bytes[0] == 0xFF && bytes[1] == 0xD8) {
+      return {'ext': 'jpeg', 'mime': 'image/jpeg'};
+    }
+    if (bytes.length > 3 && bytes[0] == 0x47 && bytes[1] == 0x49) {
+      return {'ext': 'gif', 'mime': 'image/gif'};
+    }
+    return {'ext': 'png', 'mime': 'image/png'};
+  }
+
+  String _imageXml(ImageBlock image, String rid, int index) {
+    final cx = (image.width * 9525).round();
+    final cy = (image.height * 9525).round();
+    return '<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="80" w:after="80"/></w:pPr>'
+        '<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">'
+        '<wp:extent cx="$cx" cy="$cy"/><wp:effectExtent l="0" t="0" r="0" b="0"/>'
+        '<wp:docPr id="$index" name="Picture $index"/>'
+        '<wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="$_wNs" noChangeAspect="1"/></wp:cNvGraphicFramePr>'
+        '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+        '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+        '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+        '<pic:nvPicPr><pic:cNvPr id="$index" name="Picture $index"/><pic:cNvPicPr/></pic:nvPicPr>'
+        '<pic:blipFill><a:blip r:embed="$rid"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+        '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="$cx" cy="$cy"/></a:xfrm>'
+        '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>'
+        '</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
+  }
+
+  String _documentXml(TextDocument doc, List<Map<String, String>> imageParts) {
     final buffer = StringBuffer()
       ..write('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
-      ..write('<w:document xmlns:w="$_wNs" xmlns:r="$_rNs"><w:body>');
+      ..write('<w:document xmlns:w="$_wNs" xmlns:r="$_rNs" '
+          'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" '
+          'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+          'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body>');
 
+    var imageIndex = 0;
     for (final block in doc.blocks) {
       if (block is ParagraphBlock) {
         buffer.write(_paragraphXml(block, doc));
       } else if (block is TableBlock) {
         buffer.write(_tableXml(block));
+      } else if (block is ImageBlock) {
+        if (imageIndex < imageParts.length) {
+          imageIndex++;
+          buffer.write(_imageXml(block, imageParts[imageIndex - 1]['id']!, imageIndex));
+        }
       }
     }
 
@@ -503,12 +738,20 @@ class DocxFilter extends OfficeFilter {
       final row = table.rows[r];
       for (var c = 0; c < columnCount; c++) {
         final cell = c < row.length ? row[c] : TableCellData();
+        final isHeader = r == 0 && table.headerRow;
+        final fill = cell.fill ?? (isHeader ? 0xFFEDF2FB : null);
+        final jc = cell.align == 1 ? 'center' : (cell.align == 2 ? 'right' : 'left');
         buffer.write('<w:tc><w:tcPr><w:tcW w:w="${(widths[c] * 20).round()}" w:type="dxa"/>'
-            '${r == 0 && table.headerRow ? '<w:shd w:val="clear" w:color="auto" w:fill="EDF2FB"/>' : ''}'
-            '</w:tcPr><w:p><w:pPr><w:spacing w:after="0"/></w:pPr>');
-        for (final line in cell.text.split('\n')) {
-          buffer.write('<w:r>${r == 0 && table.headerRow ? '<w:rPr><w:b/></w:rPr>' : ''}'
-              '<w:t xml:space="preserve">${esc(line)}</w:t></w:r><w:br/>');
+            '${fill == null ? '' : '<w:shd w:val="clear" w:color="auto" w:fill="${colorHex(fill)}"/>'}'
+            '</w:tcPr><w:p><w:pPr><w:jc w:val="$jc"/><w:spacing w:after="0"/></w:pPr>');
+        final lines = cell.text.split('\n');
+        for (var li = 0; li < lines.length; li++) {
+          if (li > 0) buffer.write('<w:r><w:br/></w:r>');
+          final rPr = StringBuffer('<w:rPr>');
+          if (cell.bold || isHeader) rPr.write('<w:b/>');
+          if (cell.color != null) rPr.write('<w:color w:val="${colorHex(cell.color)}"/>');
+          rPr.write('<w:sz w:val="21"/></w:rPr>');
+          buffer.write('<w:r>$rPr<w:t xml:space="preserve">${esc(lines[li])}</w:t></w:r>');
         }
         buffer.write('</w:p></w:tc>');
       }
@@ -603,4 +846,11 @@ class DocxFilter extends OfficeFilter {
     }
     return null;
   }
+}
+
+
+class _DocxStyles {
+  final Map<String, String> names = <String, String>{};
+  final Map<String, String> styleNumIds = <String, String>{};
+  final Map<String, Map<int, String>> numFormats = <String, Map<int, String>>{};
 }

@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import '../../core/document.dart';
 import '../../core/units.dart';
@@ -154,19 +156,149 @@ class SlideShape {
 
 String newShapeId() => 'sp${DateTime.now().microsecondsSinceEpoch}${_shapeSeq++}';
 int _shapeSeq = 0;
+/// Raster picture placed on a slide (decoded from ppt/media/*).
+class SlideImage {
+  SlideImage({
+    required this.id,
+    required this.bytes,
+    required this.x,
+    required this.y,
+    required this.width,
+    required this.height,
+  });
+
+  final String id;
+  Uint8List bytes;
+  double x;
+  double y;
+  double width;
+  double height;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'x': x,
+        'y': y,
+        'w': width,
+        'h': height,
+        'b': base64Encode(bytes),
+      };
+
+  static SlideImage fromJson(Map<String, dynamic> j) => SlideImage(
+        id: j['id'] as String,
+        bytes: base64Decode(j['b'] as String? ?? ''),
+        x: (j['x'] as num).toDouble(),
+        y: (j['y'] as num).toDouble(),
+        width: (j['w'] as num).toDouble(),
+        height: (j['h'] as num).toDouble(),
+      );
+}
+
+class SlideTableCell {
+  SlideTableCell({
+    this.text = '',
+    this.fill,
+    this.color,
+    this.fontSize = 14,
+    this.bold = false,
+    this.align = 0,
+  });
+
+  String text;
+  int? fill;
+  int? color;
+  double fontSize;
+  bool bold;
+
+  /// 0 left, 1 center, 2 right.
+  int align;
+
+  Map<String, dynamic> toJson() => {
+        't': text,
+        if (fill != null) 'f': fill,
+        if (color != null) 'c': color,
+        'fs': fontSize,
+        if (bold) 'b': 1,
+        'al': align,
+      };
+
+  static SlideTableCell fromJson(Map<String, dynamic> j) => SlideTableCell(
+        text: j['t'] as String? ?? '',
+        fill: j['f'] as int?,
+        color: j['c'] as int?,
+        fontSize: (j['fs'] as num?)?.toDouble() ?? 14,
+        bold: j['b'] == 1,
+        align: (j['al'] as int?) ?? 0,
+      );
+
+  SlideTableCell clone() => SlideTableCell.fromJson(toJson());
+}
+
+/// Table imported from a `p:graphicFrame/a:tbl` element.
+class SlideTable {
+  SlideTable({
+    required this.id,
+    required this.x,
+    required this.y,
+    required this.width,
+    required this.height,
+    required this.columnWidths,
+    required this.rows,
+  });
+
+  final String id;
+  double x;
+  double y;
+  double width;
+  double height;
+  List<double> columnWidths;
+  List<List<SlideTableCell>> rows;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'x': x,
+        'y': y,
+        'w': width,
+        'h': height,
+        'cw': columnWidths,
+        'rows': rows.map((r) => r.map((c) => c.toJson()).toList()).toList(),
+      };
+
+  static SlideTable fromJson(Map<String, dynamic> j) => SlideTable(
+        id: j['id'] as String,
+        x: (j['x'] as num).toDouble(),
+        y: (j['y'] as num).toDouble(),
+        width: (j['w'] as num).toDouble(),
+        height: (j['h'] as num).toDouble(),
+        columnWidths: (j['cw'] as List? ?? const []).map((e) => (e as num).toDouble()).toList(),
+        rows: ((j['rows'] as List?) ?? const [])
+            .map<List<SlideTableCell>>((r) => (r as List)
+                .map<SlideTableCell>((c) => SlideTableCell.fromJson(c as Map<String, dynamic>))
+                .toList())
+            .toList(),
+      );
+
+  SlideTable clone() => SlideTable.fromJson(toJson());
+}
+
 
 class Slide {
   Slide({
     required this.id,
     required this.layout,
     List<SlideShape>? shapes,
+    List<SlideImage>? images,
+    List<SlideTable>? tables,
     this.background = 0xFFFFFFFF,
     this.notes = '',
-  }) : shapes = shapes ?? <SlideShape>[];
+  })  : shapes = shapes ?? <SlideShape>[],
+        images = images ?? <SlideImage>[],
+        tables = tables ?? <SlideTable>[];
 
   final String id;
   SlideLayout layout;
   final List<SlideShape> shapes;
+  final List<SlideImage> images;
+  final List<SlideTable> tables;
   int background;
   String notes;
 
@@ -190,6 +322,8 @@ class Slide {
         'bg': background,
         'notes': notes,
         'shapes': shapes.map((s) => s.toJson()).toList(),
+        if (images.isNotEmpty) 'imgs': images.map((i) => i.toJson()).toList(),
+        if (tables.isNotEmpty) 'tbls': tables.map((t) => t.toJson()).toList(),
       };
 
   static Slide fromJson(Map<String, dynamic> j) => Slide(
@@ -199,6 +333,12 @@ class Slide {
         notes: j['notes'] as String? ?? '',
         shapes: (j['shapes'] as List? ?? const [])
             .map((s) => SlideShape.fromJson(s as Map<String, dynamic>))
+            .toList(),
+        images: ((j['imgs'] as List?) ?? const [])
+            .map((i) => SlideImage.fromJson(i as Map<String, dynamic>))
+            .toList(),
+        tables: ((j['tbls'] as List?) ?? const [])
+            .map((t) => SlideTable.fromJson(t as Map<String, dynamic>))
             .toList(),
       );
 
