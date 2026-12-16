@@ -158,6 +158,14 @@ class SlideShape {
     this.bullet = false,
     this.lineSpacing = 1.3,
     this.paragraphs,
+    this.gradientColors,
+    this.gradientStops,
+    this.gradientAngle = 0,
+    this.shadowColor,
+    this.shadowBlur = 0,
+    this.shadowDx = 0,
+    this.shadowDy = 0,
+    this.rotation = 0,
   });
 
   final String id;
@@ -190,6 +198,20 @@ class SlideShape {
   /// above are used (app-created shapes and simple text boxes).
   List<SlideTextParagraph>? paragraphs;
 
+  /// Linear gradient fill (overrides [fill] when non-null).
+  List<int>? gradientColors;
+  List<double>? gradientStops;
+  double gradientAngle;
+
+  /// Outer shadow (ARGB color with alpha; null = none).
+  int? shadowColor;
+  double shadowBlur;
+  double shadowDx;
+  double shadowDy;
+
+  /// Rotation in degrees (clockwise).
+  double rotation;
+
   SlideShape copy({String? id}) => SlideShape(
         id: id ?? this.id,
         kind: kind,
@@ -213,6 +235,14 @@ class SlideShape {
         bullet: bullet,
         lineSpacing: lineSpacing,
         paragraphs: paragraphs?.map((p) => p.copy()).toList(),
+        gradientColors: gradientColors?.toList(),
+        gradientStops: gradientStops?.toList(),
+        gradientAngle: gradientAngle,
+        shadowColor: shadowColor,
+        shadowBlur: shadowBlur,
+        shadowDx: shadowDx,
+        shadowDy: shadowDy,
+        rotation: rotation,
       );
 
   bool get isEmptyText => text.trim().isEmpty;
@@ -240,6 +270,14 @@ class SlideShape {
         'bu': bullet ? 1 : 0,
         'ls': lineSpacing,
         if (paragraphs != null) 'ps': paragraphs!.map((p) => p.toJson()).toList(),
+        if (gradientColors != null) 'gc': gradientColors,
+        if (gradientStops != null) 'gs': gradientStops,
+        if (gradientAngle != 0) 'ga': gradientAngle,
+        if (shadowColor != null) 'shc': shadowColor,
+        if (shadowBlur != 0) 'shb': shadowBlur,
+        if (shadowDx != 0) 'shx': shadowDx,
+        if (shadowDy != 0) 'shy': shadowDy,
+        if (rotation != 0) 'rot': rotation,
       };
 
   static SlideShape fromJson(Map<String, dynamic> j) => SlideShape(
@@ -267,6 +305,14 @@ class SlideShape {
         paragraphs: (j['ps'] as List?)
             ?.map((p) => SlideTextParagraph.fromJson(p as Map<String, dynamic>))
             .toList(),
+        gradientColors: (j['gc'] as List?)?.map((e) => (e as num).toInt()).toList(),
+        gradientStops: (j['gs'] as List?)?.map((e) => (e as num).toDouble()).toList(),
+        gradientAngle: (j['ga'] as num?)?.toDouble() ?? 0,
+        shadowColor: j['shc'] as int?,
+        shadowBlur: (j['shb'] as num?)?.toDouble() ?? 0,
+        shadowDx: (j['shx'] as num?)?.toDouble() ?? 0,
+        shadowDy: (j['shy'] as num?)?.toDouble() ?? 0,
+        rotation: (j['rot'] as num?)?.toDouble() ?? 0,
       );
 }
 
@@ -405,6 +451,9 @@ class Slide {
     List<SlideImage>? images,
     List<SlideTable>? tables,
     this.background = 0xFFFFFFFF,
+    this.backgroundColors,
+    this.backgroundStops,
+    this.backgroundAngle = 0,
     this.notes = '',
   })  : shapes = shapes ?? <SlideShape>[],
         images = images ?? <SlideImage>[],
@@ -416,6 +465,11 @@ class Slide {
   final List<SlideImage> images;
   final List<SlideTable> tables;
   int background;
+
+  /// Optional linear gradient background (overrides [background]).
+  List<int>? backgroundColors;
+  List<double>? backgroundStops;
+  double backgroundAngle;
   String notes;
 
   SlideShape? shapeById(String id) {
@@ -436,6 +490,9 @@ class Slide {
         'id': id,
         'layout': layout.index,
         'bg': background,
+        if (backgroundColors != null) 'bgc': backgroundColors,
+        if (backgroundStops != null) 'bgs': backgroundStops,
+        if (backgroundAngle != 0) 'bga': backgroundAngle,
         'notes': notes,
         'shapes': shapes.map((s) => s.toJson()).toList(),
         if (images.isNotEmpty) 'imgs': images.map((i) => i.toJson()).toList(),
@@ -446,6 +503,9 @@ class Slide {
         id: j['id'] as String,
         layout: SlideLayout.values[(j['layout'] as int?) ?? 0],
         background: (j['bg'] as int?) ?? 0xFFFFFFFF,
+        backgroundColors: (j['bgc'] as List?)?.map((e) => (e as num).toInt()).toList(),
+        backgroundStops: (j['bgs'] as List?)?.map((e) => (e as num).toDouble()).toList(),
+        backgroundAngle: (j['bga'] as num?)?.toDouble() ?? 0,
         notes: j['notes'] as String? ?? '',
         shapes: (j['shapes'] as List? ?? const [])
             .map((s) => SlideShape.fromJson(s as Map<String, dynamic>))

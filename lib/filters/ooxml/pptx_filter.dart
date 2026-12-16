@@ -133,6 +133,16 @@ class PptxFilter extends OfficeFilter {
       if (bgPr != null) {
         final sf = _child(bgPr, 'solidFill');
         if (sf != null) bgColor = _resolveColor(sf, theme);
+        final gf = _child(bgPr, 'gradFill');
+        if (gf != null) {
+          final g = _parseGradient(gf, theme);
+          if (g != null) {
+            slide.backgroundColors = g['colors'] as List<int>;
+            slide.backgroundStops = g['stops'] as List<double>;
+            slide.backgroundAngle = g['angle'] as double;
+            slide.background = slide.backgroundColors!.first;
+          }
+        }
       } else if (bgRef != null) {
         bgColor = _resolveColor(bgRef, theme);
       }
@@ -229,16 +239,46 @@ class PptxFilter extends OfficeFilter {
 
       int? fill;
       int? lineColor;
+      List<int>? gradColors;
+      List<double>? gradStops;
+      double gradAngle = 0;
+      int? shadowColor;
+      double shadowBlur = 0;
+      double shadowDx = 0;
+      double shadowDy = 0;
       if (spPr != null) {
         for (final child in spPr.children.whereType<XmlElement>()) {
           if (child.name.local == 'solidFill') {
             final color = _resolveColor(child, theme);
             if (color != null) fill = color;
+          } else if (child.name.local == 'gradFill') {
+            final g = _parseGradient(child, theme);
+            if (g != null) {
+              gradColors = g['colors'] as List<int>;
+              gradStops = g['stops'] as List<double>;
+              gradAngle = g['angle'] as double;
+              fill ??= gradColors.first;
+            }
           } else if (child.name.local == 'ln') {
             final sf = _child(child, 'solidFill');
             if (sf != null) lineColor = _resolveColor(sf, theme);
+          } else if (child.name.local == 'effectLst') {
+            final shdw = _child(child, 'outerShdw');
+            if (shdw != null) {
+              shadowBlur = Units.emuToPx(double.tryParse(_attr(shdw, 'blurRad') ?? '0') ?? 0);
+              final dist = Units.emuToPx(double.tryParse(_attr(shdw, 'dist') ?? '0') ?? 0);
+              final dir = (double.tryParse(_attr(shdw, 'dir') ?? '0') ?? 0) / 60000 * math.pi / 180;
+              shadowDx = dist * math.cos(dir);
+              shadowDy = dist * math.sin(dir);
+              shadowColor = _resolveColor(shdw, theme) ?? 0x66000000;
+            }
           }
         }
+      }
+      double rotation = 0;
+      if (xfrm != null) {
+        final rot = double.tryParse(_attr(xfrm, 'rot') ?? '');
+        if (rot != null) rotation = rot / 60000;
       }
       // Shapes that only reference a theme fill (p:style/a:fillRef).
       if (fill == null) {
@@ -487,6 +527,14 @@ class PptxFilter extends OfficeFilter {
         cornerRadius: cornerRadius,
         bullet: bullet,
         paragraphs: paragraphs,
+        gradientColors: gradColors,
+        gradientStops: gradStops,
+        gradientAngle: gradAngle,
+        shadowColor: shadowColor,
+        shadowBlur: shadowBlur,
+        shadowDx: shadowDx,
+        shadowDy: shadowDy,
+        rotation: rotation,
       ));
     }
     if (slide.shapes.isEmpty) slide.layout = SlideLayout.blank;
@@ -689,6 +737,32 @@ class PptxFilter extends OfficeFilter {
     return ls;
   }
 
+  static Map<String, dynamic>? _parseGradient(XmlElement gradFill, Map<String, int> theme) {
+    final gsLst = _child(gradFill, 'gsLst');
+    if (gsLst == null) return null;
+    final colors = <int>[];
+    final stops = <double>[];
+    for (final gs in gsLst.children.whereType<XmlElement>()) {
+      if (gs.name.local != 'gs') continue;
+      final pos = (double.tryParse(_attr(gs, 'pos') ?? '0') ?? 0) / 100000;
+      final color = _resolveColor(gs, theme);
+      if (color == null) continue;
+      colors.add(color);
+      stops.add(pos.clamp(0.0, 1.0));
+    }
+    if (colors.isEmpty) return null;
+    if (colors.length == 1) {
+      colors.add(colors.first);
+      stops.add(1);
+    }
+    double angle = 0;
+    final lin = _child(gradFill, 'lin');
+    if (lin != null) {
+      angle = (double.tryParse(_attr(lin, 'ang') ?? '0') ?? 0) / 60000;
+    }
+    return {'colors': colors, 'stops': stops, 'angle': angle};
+  }
+
   static Map<String, int> _readTheme(OoxmlPackage pkg) {
     final result = <String, int>{};
     final xml = pkg.readXml('ppt/theme/theme1.xml');
@@ -736,6 +810,9 @@ class PptxFilter extends OfficeFilter {
           c = _adjustLum(c, factor, 0);
         } else if (mod.name.local == 'lumOff') {
           c = _adjustLum(c, 1, v / 100000);
+        } else if (mod.name.local == 'alpha') {
+          final a = ((v / 100000) * 255).round().clamp(0, 255);
+          c = (c & 0x00FFFFFF) | (a << 24);
         }
       }
       return c;
@@ -1084,6 +1161,21 @@ class PptxFilter extends OfficeFilter {
     return writer.encode();
   }
 
+  String _gradientXml(List<int> colors, List<double>? stops, double angle) {
+    final buffer = StringBuffer('<a:gradFill><a:gsLst>');
+    for (var i = 0; i < colors.length; i++) {
+      final pos = stops != null && i < stops.length
+          ? (stops[i] * 100000).round().clamp(0, 100000)
+          : ((i / (colors.length - 1)) * 100000).round();
+      final alpha = ((colors[i] >> 24) & 0xFF) / 255;
+      buffer.write('<a:gs pos="$pos"><a:srgbClr val="${colorHex(colors[i])}">');
+      if (alpha < 0.999) buffer.write('<a:alpha val="${(alpha * 100000).round()}"/>');
+      buffer.write('</a:srgbClr></a:gs>');
+    }
+    buffer.write('</a:gsLst><a:lin ang="${(angle * 60000).round()}" scaled="1"/></a:gradFill>');
+    return buffer.toString();
+  }
+
   String _presentationXml(Presentation presentation, List<String> rIds) {
     final buffer = StringBuffer()
       ..write('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
@@ -1174,8 +1266,13 @@ class PptxFilter extends OfficeFilter {
     final buffer = StringBuffer()
       ..write('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
       ..write('<p:sld xmlns:a="$_aNs" xmlns:r="$_rNs2" xmlns:p="$_pNs"><p:cSld>')
-      ..write('<p:bg><p:bgPr><a:solidFill><a:srgbClr val="${colorHex(slide.background)}"/></a:solidFill>'
-          '<a:effectLst/></p:bgPr></p:bg>');
+      ..write('<p:bg><p:bgPr>');
+    if (slide.backgroundColors != null && slide.backgroundColors!.length >= 2) {
+      buffer.write(_gradientXml(slide.backgroundColors!, slide.backgroundStops, slide.backgroundAngle));
+    } else {
+      buffer.write('<a:solidFill><a:srgbClr val="${colorHex(slide.background)}"/></a:solidFill>');
+    }
+    buffer.write('<a:effectLst/></p:bgPr></p:bg>');
     buffer.write('<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>'
         '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/>'
         '<a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>');
@@ -1205,10 +1302,13 @@ class PptxFilter extends OfficeFilter {
     final buffer = StringBuffer('<p:sp><p:nvSpPr>'
         '<p:cNvPr id="$id" name="${esc(shape.text.isEmpty ? 'Shape $id' : shape.text.split('\n').first)}"/>'
         '<p:cNvSpPr${shape.kind == ShapeKind.text ? ' txBox="1"' : ''}/><p:nvPr/></p:nvSpPr>');
-    buffer.write('<p:spPr><a:xfrm><a:off x="${Units.pxToEmu(shape.x)}" y="${Units.pxToEmu(shape.y)}"/>'
+    buffer.write('<p:spPr><a:xfrm${shape.rotation != 0 ? ' rot="${(shape.rotation * 60000).round()}"' : ''}>'
+        '<a:off x="${Units.pxToEmu(shape.x)}" y="${Units.pxToEmu(shape.y)}"/>'
         '<a:ext cx="${Units.pxToEmu(math.max(1, shape.width))}" cy="${Units.pxToEmu(math.max(1, shape.height))}"/>'
         '</a:xfrm><a:prstGeom prst="$prst"><a:avLst/></a:prstGeom>');
-    if (shape.fill != null) {
+    if (shape.gradientColors != null && shape.gradientColors!.length >= 2) {
+      buffer.write(_gradientXml(shape.gradientColors!, shape.gradientStops, shape.gradientAngle));
+    } else if (shape.fill != null) {
       buffer.write('<a:solidFill><a:srgbClr val="${colorHex(shape.fill)}"/></a:solidFill>');
     } else {
       buffer.write('<a:noFill/>');
@@ -1221,6 +1321,16 @@ class PptxFilter extends OfficeFilter {
           '<a:srgbClr val="${colorHex(shape.lineColor)}"/></a:solidFill></a:ln>');
     } else {
       buffer.write('<a:ln><a:noFill/></a:ln>');
+    }
+    if (shape.shadowColor != null) {
+      final dist = math.sqrt(shape.shadowDx * shape.shadowDx + shape.shadowDy * shape.shadowDy);
+      var dirDeg = math.atan2(shape.shadowDy, shape.shadowDx) * 180 / math.pi;
+      if (dirDeg < 0) dirDeg += 360;
+      final alpha = ((shape.shadowColor! >> 24) & 0xFF) / 255;
+      buffer.write('<a:effectLst><a:outerShdw blurRad="${Units.pxToEmu(shape.shadowBlur).round()}" '
+          'dist="${Units.pxToEmu(dist).round()}" dir="${(dirDeg * 60000).round()}" rotWithShape="0">'
+          '<a:srgbClr val="${colorHex(shape.shadowColor)}">'
+          '<a:alpha val="${(alpha * 100000).round()}"/></a:srgbClr></a:outerShdw></a:effectLst>');
     }
     buffer.write('</p:spPr>');
 

@@ -208,8 +208,17 @@ class SlideCanvas extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final bg = slide.backgroundColors != null && slide.backgroundColors!.length >= 2
+        ? BoxDecoration(
+            gradient: _gradient(
+              slide.backgroundColors!,
+              slide.backgroundStops,
+              slide.backgroundAngle,
+            ),
+          )
+        : BoxDecoration(color: Color(slide.background));
     return Container(
-      color: Color(slide.background),
+      decoration: bg,
       child: Stack(
         clipBehavior: Clip.hardEdge,
         children: [
@@ -231,6 +240,20 @@ class SlideCanvas extends StatelessWidget {
       ),
     );
   }
+}
+
+LinearGradient _gradient(List<int> colors, List<double>? stops, double angleDeg) {
+  // DrawingML angle: 0 = left-to-right, clockwise.
+  final rad = angleDeg * math.pi / 180;
+  final dx = math.cos(rad), dy = math.sin(rad);
+  final begin = Alignment(-dx, -dy);
+  final end = Alignment(dx, dy);
+  return LinearGradient(
+    begin: begin,
+    end: end,
+    colors: [for (final c in colors) Color(c)],
+    stops: stops != null && stops.length == colors.length ? stops : null,
+  );
 }
 
 class _SlidePicture extends StatelessWidget {
@@ -396,15 +419,32 @@ class _ShapeItem extends StatelessWidget {
       );
     }
 
+    final radius = shape.kind == ShapeKind.roundRect
+        ? BorderRadius.circular(shape.cornerRadius * scale)
+        : BorderRadius.zero;
+    final hasGradient =
+        shape.gradientColors != null && shape.gradientColors!.length >= 2;
     final body = Container(
       decoration: BoxDecoration(
-        color: shape.kind == ShapeKind.text ? (shape.fill == null ? null : Color(shape.fill!)) : (shape.fill == null ? null : Color(shape.fill!)),
+        color: hasGradient
+            ? null
+            : (shape.fill == null ? null : Color(shape.fill!)),
+        gradient: hasGradient
+            ? _gradient(shape.gradientColors!, shape.gradientStops, shape.gradientAngle)
+            : null,
         border: shape.lineColor == null || shape.kind == ShapeKind.text
             ? null
             : Border.all(color: Color(shape.lineColor!), width: math.max(0.5, shape.lineWidth * scale)),
-        borderRadius: shape.kind == ShapeKind.roundRect
-            ? BorderRadius.circular(shape.cornerRadius * scale)
-            : BorderRadius.zero,
+        borderRadius: radius,
+        boxShadow: shape.shadowColor == null
+            ? null
+            : [
+                BoxShadow(
+                  color: Color(shape.shadowColor!),
+                  blurRadius: math.max(0, shape.shadowBlur * scale),
+                  offset: Offset(shape.shadowDx * scale, shape.shadowDy * scale),
+                ),
+              ],
       ),
       padding: shape.kind == ShapeKind.text
           ? EdgeInsets.zero
@@ -419,7 +459,7 @@ class _ShapeItem extends StatelessWidget {
       decorated = ClipOval(child: body);
     }
 
-    final item = Stack(
+    final stacked = Stack(
       clipBehavior: Clip.none,
       children: [
         Positioned.fill(child: decorated),
@@ -439,6 +479,13 @@ class _ShapeItem extends StatelessWidget {
         ],
       ],
     );
+
+    final item = shape.rotation == 0
+        ? stacked
+        : Transform.rotate(
+            angle: shape.rotation * math.pi / 180,
+            child: stacked,
+          );
 
     return Positioned(
       left: shape.x * scale,

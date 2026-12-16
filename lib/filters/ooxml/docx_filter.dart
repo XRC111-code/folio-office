@@ -87,6 +87,25 @@ class DocxFilter extends OfficeFilter {
     return doc;
   }
 
+  void _readBottomBorder(XmlElement pPr, _StyleDef def) {
+    final pBdr = _childLocal(pPr, 'pBdr');
+    if (pBdr == null) return;
+    final bottom = _childLocal(pBdr, 'bottom');
+    if (bottom == null) return;
+    final val = _attrVal(bottom, 'val') ?? 'single';
+    if (val == 'nil' || val == 'none') return;
+    final sz = double.tryParse(_attrVal(bottom, 'sz') ?? '');
+    final space = double.tryParse(_attrVal(bottom, 'space') ?? '');
+    final color = _attrVal(bottom, 'color');
+    def.bottomBorderWidthPt = sz == null ? 0.75 : sz / 8;
+    def.bottomBorderSpacePt = space ?? 1;
+    if (color != null && RegExp(r'^[0-9A-Fa-f]{6}$').hasMatch(color)) {
+      def.bottomBorderColor = 0xFF000000 | int.parse(color, radix: 16);
+    } else {
+      def.bottomBorderColor = 0xFF000000;
+    }
+  }
+
   _DocxStyles _readStyles(OoxmlPackage pkg) {
     final result = _DocxStyles();
     final styles = pkg.readXml('word/styles.xml');
@@ -188,6 +207,7 @@ class DocxFilter extends OfficeFilter {
             final v = _attrVal(_childLocal(pPr, 'pageBreakBefore')!, 'val') ?? 'true';
             def.pageBreakBefore = !(v == '0' || v.toLowerCase() == 'false');
           }
+          _readBottomBorder(pPr, def);
         }
         final rPr = _childLocal(style, 'rPr');
         if (rPr != null) def.run = _readCharFormat(rPr, result);
@@ -310,6 +330,9 @@ class DocxFilter extends OfficeFilter {
     block.firstLineIndentPt = resolved.firstLineIndentPt ?? 0;
     block.listLevel = resolved.listLevel ?? 0;
     block.pageBreakBefore = resolved.pageBreakBefore ?? false;
+    block.bottomBorderColor = resolved.bottomBorderColor;
+    block.bottomBorderWidthPt = resolved.bottomBorderWidthPt ?? 0;
+    block.bottomBorderSpacePt = resolved.bottomBorderSpacePt ?? 0;
 
     if (pPr != null) {
       final pbb = _childLocal(pPr, 'pageBreakBefore');
@@ -352,6 +375,13 @@ class DocxFilter extends OfficeFilter {
         if (left != null) block.indentLeftPt = left / 20;
         if (first != null) block.firstLineIndentPt = first / 20;
         if (hanging != null) block.firstLineIndentPt = -hanging / 20;
+      }
+      final directBorder = _StyleDef();
+      _readBottomBorder(pPr, directBorder);
+      if (directBorder.bottomBorderColor != null) {
+        block.bottomBorderColor = directBorder.bottomBorderColor;
+        block.bottomBorderWidthPt = directBorder.bottomBorderWidthPt ?? block.bottomBorderWidthPt;
+        block.bottomBorderSpacePt = directBorder.bottomBorderSpacePt ?? block.bottomBorderSpacePt;
       }
       final numPr = _childLocal(pPr, 'numPr');
       if (numPr != null) {
@@ -523,8 +553,14 @@ class DocxFilter extends OfficeFilter {
       }
     }
     var prevGrid = <int, TableCellData>{};
+    var headerRowCount = 0;
+    var trIndex = 0;
     for (final tr in tbl.children.whereType<XmlElement>()) {
       if (tr.name.local != 'tr') continue;
+      final trPr = _childLocal(tr, 'trPr');
+      final isHeaderRow = trPr != null && _childLocal(trPr, 'tblHeader') != null;
+      if (isHeaderRow && trIndex == headerRowCount) headerRowCount++;
+      trIndex++;
       final cells = <TableCellData>[];
       final curGrid = <int, TableCellData>{};
       var gridCol = 0;
@@ -612,6 +648,7 @@ class DocxFilter extends OfficeFilter {
       rows: rows,
       columnWidthsPt: colWidths.isEmpty ? null : colWidths,
       headerRow: rows.length > 1,
+      headerRowCount: headerRowCount,
     );
   }
 
@@ -898,6 +935,12 @@ class DocxFilter extends OfficeFilter {
       pPr.write('<w:pBdr><w:left w:val="single" w:sz="18" w:space="8" w:color="C9D3E0"/></w:pBdr>'
           '<w:shd w:val="clear" w:color="auto" w:fill="F5F7FA"/>');
     }
+    if (block.bottomBorderColor != null && block.bottomBorderWidthPt > 0) {
+      final sz = (block.bottomBorderWidthPt * 8).round().clamp(2, 96);
+      final sp = block.bottomBorderSpacePt.round().clamp(0, 31);
+      pPr.write('<w:pBdr><w:bottom w:val="single" w:sz="$sz" w:space="$sp" '
+          'w:color="${colorHex(block.bottomBorderColor)}"/></w:pBdr>');
+    }
     if (pPr.isNotEmpty) buffer.write('<w:pPr>$pPr</w:pPr>');
 
     final runs = densifyRuns(block);
@@ -968,8 +1011,11 @@ class DocxFilter extends OfficeFilter {
       buffer.write('<w:gridCol w:w="${(w * 20).round()}"/>');
     }
     buffer.write('</w:tblGrid>');
+    final repeatRows = table.headerRowCount > 0
+        ? table.headerRowCount
+        : (table.headerRow ? 1 : 0);
     for (var r = 0; r < table.rows.length; r++) {
-      buffer.write('<w:tr>');
+      buffer.write('<w:tr>${r < repeatRows ? '<w:trPr><w:tblHeader/></w:trPr>' : ''}');
       final row = table.rows[r];
       var col = 0;
       for (final cell in row) {
@@ -1132,6 +1178,9 @@ class _StyleDef {
   int? listLevel;
   int? align;
   bool? pageBreakBefore;
+  int? bottomBorderColor;
+  double? bottomBorderWidthPt;
+  double? bottomBorderSpacePt;
 }
 
 class _DocxStyles {
@@ -1193,6 +1242,9 @@ class _DocxStyles {
       out.listLevel = d.listLevel ?? out.listLevel;
       out.align = d.align ?? out.align;
       out.pageBreakBefore = d.pageBreakBefore ?? out.pageBreakBefore;
+      out.bottomBorderColor = d.bottomBorderColor ?? out.bottomBorderColor;
+      out.bottomBorderWidthPt = d.bottomBorderWidthPt ?? out.bottomBorderWidthPt;
+      out.bottomBorderSpacePt = d.bottomBorderSpacePt ?? out.bottomBorderSpacePt;
     }
     return _cache[id] = out;
   }

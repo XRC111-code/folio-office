@@ -14,6 +14,8 @@ class PlacedBlock {
     required this.width,
     required this.height,
     required this.isList,
+    this.tableRowStart,
+    this.tableRowEnd,
   });
 
   final DocBlock block;
@@ -22,6 +24,11 @@ class PlacedBlock {
   final double width;
   final double height;
   final bool isList;
+
+  /// When [block] is a table that was split across pages, the half-open row
+  /// range rendered by this placement (null = all rows).
+  final int? tableRowStart;
+  final int? tableRowEnd;
 
   String get id => block.id;
 }
@@ -95,6 +102,80 @@ class WriterLayout {
         newPage();
       }
 
+      if (block is TableBlock && block.rows.isNotEmpty) {
+        final heights = computeTableRowHeights(block, contentWidth, zoom);
+        var row = 0;
+        var firstChunk = true;
+        final headerCount = block.headerRowCount.clamp(0, heights.length);
+        var headerH = 0.0;
+        for (var h = 0; h < headerCount; h++) {
+          headerH += heights[h];
+        }
+        while (row < heights.length) {
+          final repeatHeader = !firstChunk && headerCount > 0;
+          final reserve = repeatHeader ? headerH : 0.0;
+          final available = contentHeight - y - reserve;
+          var end = row;
+          var sum = 0.0;
+          while (end < heights.length && sum + heights[end] <= available + 0.01) {
+            sum += heights[end];
+            end++;
+          }
+          // Do not split through a vertically merged cell.
+          if (end < heights.length) {
+            for (var r = row; r < end; r++) {
+              for (final cell in block.rows[r]) {
+                if (cell.rowSpan > 1 && r + cell.rowSpan > end) {
+                  if (r > row) end = r;
+                  break;
+                }
+              }
+            }
+            sum = 0;
+            for (var r = row; r < end; r++) {
+              sum += heights[r];
+            }
+          }
+          if (end == row) {
+            if (page.blocks.isEmpty) {
+              sum = heights[row];
+              end = row + 1;
+            } else {
+              newPage();
+              continue;
+            }
+          }
+          if (repeatHeader) {
+            page.blocks.add(PlacedBlock(
+              block: block,
+              top: y,
+              left: marginLeft,
+              width: contentWidth,
+              height: headerH + 2,
+              isList: false,
+              tableRowStart: 0,
+              tableRowEnd: headerCount,
+            ));
+            y += headerH;
+          }
+          page.blocks.add(PlacedBlock(
+            block: block,
+            top: y,
+            left: marginLeft,
+            width: contentWidth,
+            height: sum + 2,
+            isList: false,
+            tableRowStart: row,
+            tableRowEnd: end,
+          ));
+          y += sum + 2;
+          row = end;
+          firstChunk = false;
+          if (row < heights.length) newPage();
+        }
+        continue;
+      }
+
       final isList = block is ParagraphBlock && block.isList;
       final indent = block is ParagraphBlock ? block.indentLeftPt * zoom : 0.0;
       final listInset = isList ? listIndent * zoom : 0.0;
@@ -163,7 +244,11 @@ class WriterLayout {
     painter.layout(maxWidth: width);
     final height = painter.height;
     final minLine = blockFontPx(block, zoom: zoom) * block.lineHeight;
-    return math.max(minLine, height);
+    var total = math.max(minLine, height);
+    if (block.bottomBorderColor != null && block.bottomBorderWidthPt > 0) {
+      total += (block.bottomBorderSpacePt + block.bottomBorderWidthPt) * 96 / 72 * zoom;
+    }
+    return total;
   }
 
   /// Column widths in pixels for a table laid out at [totalWidth].
@@ -221,6 +306,37 @@ class WriterLayout {
         col += span;
       }
       result.add(h);
+    }
+    // Vertically merged cells need the combined height of their rows.
+    for (var r = 0; r < table.rows.length; r++) {
+      final row = table.rows[r];
+      var col = 0;
+      for (final cell in row) {
+        final spanX = cell.colSpan < 1 ? 1 : cell.colSpan;
+        final spanY = cell.rowSpan < 1 ? 1 : cell.rowSpan;
+        if (!cell.covered && spanY > 1 && r + spanY <= result.length) {
+          var cellWidth = 0.0;
+          for (var k = 0; k < spanX && col + k < widths.length; k++) {
+            cellWidth += widths[col + k];
+          }
+          final inner = math.max(12.0, cellWidth - 12 * zoom);
+          final painter = TextPainter(
+            text: TextSpan(
+              text: cell.text,
+              style: TextStyle(fontSize: 10.5 * zoom, height: 1.35),
+            ),
+            textDirection: TextDirection.ltr,
+            maxLines: null,
+          )..layout(maxWidth: inner);
+          final needed = painter.height + 10 * zoom;
+          var have = 0.0;
+          for (var k = 0; k < spanY; k++) {
+            have += result[r + k];
+          }
+          if (needed > have) result[r + spanY - 1] += needed - have;
+        }
+        col += spanX;
+      }
     }
     return result;
   }

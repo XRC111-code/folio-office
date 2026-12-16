@@ -170,6 +170,79 @@ void main() {
     expect(t.rows[2][0].covered, isTrue);
   });
 
+  test('pptx keeps gradients, shadows, alpha and rotation', () async {
+    final prs = Presentation(title: 'fx');
+    prs.slides.clear();
+    final slide = Slide(
+      id: 's1',
+      layout: SlideLayout.blank,
+      backgroundColors: [0xFF0B1B3A, 0xFF1D4E89],
+      backgroundStops: [0, 1],
+      backgroundAngle: 45,
+    );
+    slide.shapes.add(SlideShape(
+      id: 'sp1',
+      kind: ShapeKind.roundRect,
+      x: 10,
+      y: 20,
+      width: 200,
+      height: 100,
+      gradientColors: [0x804F8BFF, 0xFF7B3FF2],
+      gradientStops: [0, 1],
+      gradientAngle: 90,
+      shadowColor: 0x66000000,
+      shadowBlur: 8,
+      shadowDx: 4,
+      shadowDy: 6,
+      rotation: 12,
+    ));
+    prs.slides.add(slide);
+    final filter = FilterRegistry.instance.byId('ooxml.pptx')!;
+    final bytes = await filter.exportDocument(prs);
+    final back = await filter.importDocument(FileProbe('fx.pptx', bytes)) as Presentation;
+    final s = back.slides.first;
+    expect(s.backgroundColors, isNotNull);
+    expect(s.backgroundColors!.length, 2);
+    expect(s.backgroundAngle, closeTo(45, 0.01));
+    final sp = s.shapes.first;
+    expect(sp.gradientColors, isNotNull);
+    expect(sp.gradientColors!.length, 2);
+    expect(sp.gradientColors!.first >> 24, 0x80);
+    expect(sp.gradientAngle, closeTo(90, 0.01));
+    expect(sp.shadowColor, isNotNull);
+    expect(sp.shadowColor! >> 24, closeTo(0x66, 2));
+    expect(sp.rotation, closeTo(12, 0.01));
+  });
+
+  test('docx keeps paragraph bottom border and repeating header rows', () async {
+    final doc = TextDocument(title: 'border');
+    doc.blocks.clear();
+    doc.blocks.add(ParagraphBlock(
+      id: 'p1',
+      text: '带下边框的标题',
+      bottomBorderColor: 0xFF4F81BD,
+      bottomBorderWidthPt: 1,
+      bottomBorderSpacePt: 2,
+    ));
+    doc.blocks.add(TableBlock(
+      id: 't1',
+      headerRowCount: 2,
+      rows: [
+        [TableCellData(text: 'A1'), TableCellData(text: 'B1')],
+        [TableCellData(text: 'A2'), TableCellData(text: 'B2')],
+        [TableCellData(text: '1'), TableCellData(text: '2')],
+      ],
+    ));
+    final filter = FilterRegistry.instance.byId('ooxml.docx')!;
+    final bytes = await filter.exportDocument(doc);
+    final back = await filter.importDocument(FileProbe('border.docx', bytes)) as TextDocument;
+    final p = back.blocks.whereType<ParagraphBlock>().first;
+    expect(p.bottomBorderColor, 0xFF4F81BD);
+    expect(p.bottomBorderWidthPt, closeTo(1, 0.01));
+    final t = back.blocks.whereType<TableBlock>().first;
+    expect(t.headerRowCount, 2);
+  });
+
   test('native folio format round trips every module', () async {
     final docs = <OfficeDocument>[
       TextDocument.sample(),

@@ -228,6 +228,9 @@ class ParagraphBlock extends DocBlock {
     this.spaceAfterPt = 6,
     this.listLevel = 0,
     this.pageBreakBefore = false,
+    this.bottomBorderColor,
+    this.bottomBorderWidthPt = 0,
+    this.bottomBorderSpacePt = 0,
   })  : runs = runs ?? <StyleRun>[],
         super(id);
 
@@ -243,6 +246,11 @@ class ParagraphBlock extends DocBlock {
   double spaceAfterPt;
   int listLevel;
   bool pageBreakBefore;
+
+  /// Paragraph bottom border (e.g. Word's Title style).
+  int? bottomBorderColor;
+  double bottomBorderWidthPt;
+  double bottomBorderSpacePt;
 
   @override
   String get plainText => text;
@@ -331,6 +339,9 @@ class ParagraphBlock extends DocBlock {
         'sa': spaceAfterPt,
         'll': listLevel,
         'pb': pageBreakBefore ? 1 : 0,
+        if (bottomBorderColor != null) 'bbc': bottomBorderColor,
+        if (bottomBorderWidthPt != 0) 'bbw': bottomBorderWidthPt,
+        if (bottomBorderSpacePt != 0) 'bbs': bottomBorderSpacePt,
       };
 
   static ParagraphBlock fromJson(Map<String, dynamic> json) {
@@ -348,6 +359,9 @@ class ParagraphBlock extends DocBlock {
       spaceAfterPt: (json['sa'] as num?)?.toDouble() ?? 6,
       listLevel: (json['ll'] as int?) ?? 0,
       pageBreakBefore: json['pb'] == 1,
+      bottomBorderColor: json['bbc'] as int?,
+      bottomBorderWidthPt: (json['bbw'] as num?)?.toDouble() ?? 0,
+      bottomBorderSpacePt: (json['bbs'] as num?)?.toDouble() ?? 0,
     );
   }
 
@@ -366,6 +380,9 @@ class ParagraphBlock extends DocBlock {
       spaceAfterPt: spaceAfterPt,
       listLevel: listLevel,
       pageBreakBefore: pageBreakBefore,
+      bottomBorderColor: bottomBorderColor,
+      bottomBorderWidthPt: bottomBorderWidthPt,
+      bottomBorderSpacePt: bottomBorderSpacePt,
     );
   }
 }
@@ -469,6 +486,7 @@ class TableBlock extends DocBlock {
     List<List<TableCellData>>? rows,
     this.columnWidthsPt,
     this.headerRow = true,
+    this.headerRowCount = 0,
   })  : rows = rows ?? <List<TableCellData>>[],
         super(id);
 
@@ -477,6 +495,9 @@ class TableBlock extends DocBlock {
   /// Column widths in points; null means evenly distributed.
   List<double>? columnWidthsPt;
   bool headerRow;
+
+  /// Number of leading rows marked as repeating table headers (w:tblHeader).
+  int headerRowCount;
 
   @override
   String get plainText => rows.map((r) => r.map((c) => c.text).join('\t')).join('\n');
@@ -488,6 +509,7 @@ class TableBlock extends DocBlock {
         'rows': rows.map((r) => r.map((c) => c.toJson()).toList()).toList(),
         'w': columnWidthsPt,
         'hdr': headerRow ? 1 : 0,
+        if (headerRowCount > 0) 'hrc': headerRowCount,
       };
 
   static TableBlock fromJson(Map<String, dynamic> json) {
@@ -500,6 +522,7 @@ class TableBlock extends DocBlock {
           .toList(),
       columnWidthsPt: (json['w'] as List?)?.map((e) => (e as num).toDouble()).toList(),
       headerRow: json['hdr'] == 1,
+      headerRowCount: (json['hrc'] as int?) ?? 0,
     );
   }
 }

@@ -279,7 +279,11 @@ class _BlockView extends StatelessWidget {
     final block = placed.block;
     if (block is TableBlock) {
       return _TableEditor(
-          table: block, document: controller.document, zoom: zoom);
+          table: block,
+          document: controller.document,
+          zoom: zoom,
+          rowStart: placed.tableRowStart ?? 0,
+          rowEnd: placed.tableRowEnd ?? block.rows.length);
     }
     if (block is ImageBlock) {
       final w = math.min(block.width * zoom, placed.width);
@@ -299,7 +303,10 @@ class _BlockView extends StatelessWidget {
       );
     }
     final paragraph = block as ParagraphBlock;
-    return Row(
+    final borderExtra = paragraph.bottomBorderColor != null && paragraph.bottomBorderWidthPt > 0
+        ? (paragraph.bottomBorderSpacePt + paragraph.bottomBorderWidthPt) * 96 / 72 * zoom
+        : 0.0;
+    final row = Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (placed.isList)
@@ -326,11 +333,24 @@ class _BlockView extends StatelessWidget {
         if (paragraph.type == BlockType.quote) SizedBox(width: 8 * zoom),
         Expanded(
           child: SizedBox(
-            height: math.max(placed.height, 16),
+            height: math.max(placed.height - borderExtra, 16),
             child: _ParagraphField(block: paragraph, controller: controller),
           ),
         ),
       ],
+    );
+    if (borderExtra <= 0) return row;
+    return Container(
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(
+            color: Color(paragraph.bottomBorderColor!),
+            width: paragraph.bottomBorderWidthPt * 96 / 72 * zoom,
+          ),
+        ),
+      ),
+      padding: EdgeInsets.only(bottom: paragraph.bottomBorderSpacePt * 96 / 72 * zoom),
+      child: row,
     );
   }
 
@@ -464,12 +484,19 @@ class _ParagraphFieldState extends State<_ParagraphField> {
 /// Editable table block. Cells use plain text, which keeps the model simple
 /// while still round-tripping through DOCX tables.
 class _TableEditor extends StatelessWidget {
-  const _TableEditor(
-      {required this.table, required this.document, required this.zoom});
+  const _TableEditor({
+    required this.table,
+    required this.document,
+    required this.zoom,
+    this.rowStart = 0,
+    this.rowEnd,
+  });
 
   final TableBlock table;
   final TextDocument document;
   final double zoom;
+  final int rowStart;
+  final int? rowEnd;
 
   @override
   Widget build(BuildContext context) {
@@ -477,49 +504,61 @@ class _TableEditor extends StatelessWidget {
       builder: (context, constraints) {
         final totalWidth = constraints.maxWidth;
         final widths = WriterLayout.computeColumnWidths(table, totalWidth);
-        final heights = WriterLayout.computeTableRowHeights(table, totalWidth, zoom);
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            for (var r = 0; r < table.rows.length; r++)
-              SizedBox(
-                height: heights[r],
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: _rowCells(r, widths),
-                ),
-              ),
-          ],
+        final allHeights = WriterLayout.computeTableRowHeights(table, totalWidth, zoom);
+        final end = (rowEnd ?? table.rows.length).clamp(0, table.rows.length);
+        final start = rowStart.clamp(0, end);
+        final heights = allHeights.sublist(start, end);
+        final xOffsets = <double>[];
+        var x = 0.0;
+        for (final w in widths) {
+          xOffsets.add(x);
+          x += w;
+        }
+        final yOffsets = <double>[];
+        var y = 0.0;
+        for (final h in heights) {
+          yOffsets.add(y);
+          y += h;
+        }
+        final children = <Widget>[];
+        for (var r = start; r < end; r++) {
+          final row = table.rows[r];
+          var col = 0;
+          for (var idx = 0; idx < row.length; idx++) {
+            final cell = row[idx];
+            final spanX = cell.colSpan < 1 ? 1 : cell.colSpan;
+            final spanY = cell.rowSpan < 1 ? 1 : cell.rowSpan;
+            if (!cell.covered) {
+              var width = 0.0;
+              for (var k = 0; k < spanX && col + k < widths.length; k++) {
+                width += widths[col + k];
+              }
+              var height = 0.0;
+              final lastRow = math.min(r + spanY, end) - start;
+              for (var k = r - start; k < lastRow; k++) {
+                height += heights[k];
+              }
+              children.add(Positioned(
+                left: col < xOffsets.length ? xOffsets[col] : 0,
+                top: yOffsets[r - start],
+                width: width,
+                height: height,
+                child: _tableCell(cell, r, idx),
+              ));
+            }
+            col += spanX;
+          }
+        }
+        return SizedBox(
+          height: y,
+          width: totalWidth,
+          child: Stack(children: children),
         );
       },
     );
   }
 
-  List<Widget> _rowCells(int r, List<double> widths) {
-    final children = <Widget>[];
-    var col = 0;
-    final row = table.rows[r];
-    for (var idx = 0; idx < row.length; idx++) {
-      final cell = row[idx];
-      final span = cell.colSpan < 1 ? 1 : cell.colSpan;
-      var width = 0.0;
-      for (var k = 0; k < span && col + k < widths.length; k++) {
-        width += widths[col + k];
-      }
-      if (cell.covered) {
-        children.add(SizedBox(width: width));
-      } else {
-        children.add(SizedBox(
-          width: width,
-          child: _tableCell(cell, r, col, span),
-        ));
-      }
-      col += span;
-    }
-    return children;
-  }
-
-  Widget _tableCell(TableCellData cell, int r, int c, int span) {
+  Widget _tableCell(TableCellData cell, int r, int idx) {
     final isHeader = r == 0 && table.headerRow;
     final fill = cell.fill ?? (isHeader ? 0xFFEDF2FB : 0xFFFFFFFF);
     return Container(
@@ -539,10 +578,10 @@ class _TableEditor extends StatelessWidget {
               ? Alignment.centerRight
               : Alignment.centerLeft,
       child: _CellField(
-        key: ValueKey<String>('${table.id}-$r-$c'),
+        key: ValueKey<String>('${table.id}-$r-$idx'),
         table: table,
         row: r,
-        col: c,
+        col: idx,
         document: document,
         zoom: zoom,
         bold: cell.bold || isHeader,
