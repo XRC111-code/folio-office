@@ -63,11 +63,11 @@ class DocxFilter extends OfficeFilter {
           case 'p':
             final image = _readImage(child, pkg, rels);
             if (image != null) doc.blocks.add(image);
+            final boxes = _readTextBoxes(child, styles);
+            if (boxes.isNotEmpty) doc.blocks.addAll(boxes);
             final paragraph = _readParagraph(child, styles);
-            final onlyDrawing = image != null && paragraph.text.trim().isEmpty;
-            if (!onlyDrawing && paragraph.type != BlockType.pageBreak) {
-              doc.blocks.add(paragraph);
-            } else if (paragraph.type == BlockType.pageBreak) {
+            final onlyDrawing = (image != null || boxes.isNotEmpty) && paragraph.text.trim().isEmpty;
+            if (!onlyDrawing) {
               doc.blocks.add(paragraph);
             }
             break;
@@ -295,7 +295,7 @@ class DocxFilter extends OfficeFilter {
     return null;
   }
 
-  ParagraphBlock _readParagraph(XmlElement p, _DocxStyles styles) {
+  ParagraphBlock _readParagraph(XmlElement p, _DocxStyles styles, {bool allowTextBoxContent = false}) {
     final block = ParagraphBlock(id: newBlockId());
     final pPr = _childLocal(p, 'pPr');
     var headingLevel = 0;
@@ -398,6 +398,19 @@ class DocxFilter extends OfficeFilter {
     final runs = <StyleRun>[];
     for (final node in p.descendants.whereType<XmlElement>()) {
       if (node.name.local == 'r') {
+        // Runs inside text boxes are extracted as their own blocks.
+        if (!allowTextBoxContent) {
+          var insideBox = false;
+          XmlNode? cur = node.parent;
+          while (cur != null) {
+            if (cur is XmlElement && cur.name.local == 'txbxContent') {
+              insideBox = true;
+              break;
+            }
+            cur = cur.parent;
+          }
+          if (insideBox) continue;
+        }
         final rPr = _childLocal(node, 'rPr');
         final fmt = rPr == null ? CharFormat.empty : _readCharFormat(rPr, styles);
         final start = buffer.length;
@@ -528,7 +541,7 @@ class DocxFilter extends OfficeFilter {
     if (colorVal != null && RegExp(r'^[0-9A-Fa-f]{6}$').hasMatch(colorVal)) {
       colorInt = 0xFF000000 | int.parse(colorVal, radix: 16);
     }
-    return CharFormat(
+    var fmt = CharFormat(
       fontFamily: fontName,
       fontSize: sz == null ? null : (double.tryParse(_attrVal(sz, 'val') ?? '') ?? 24) / 2,
       bold: flag('b'),
@@ -539,6 +552,38 @@ class DocxFilter extends OfficeFilter {
       superscript: _attrVal(_childLocal(rPr, 'vertAlign') ?? rPr, 'val') == 'superscript',
       subscript: _attrVal(_childLocal(rPr, 'vertAlign') ?? rPr, 'val') == 'subscript',
     );
+    final rStyle = _childLocal(rPr, 'rStyle');
+    if (rStyle != null) {
+      final sid = _attrVal(rStyle, 'val');
+      if (sid != null) {
+        if (styles.defs.containsKey(sid)) {
+          final styleRun = styles.resolve(sid).run;
+          fmt = styles.inheritChar(styleRun, fmt);
+        } else if (sid.toLowerCase() == 'hyperlink') {
+          // Built-in latent style that many generators omit from styles.xml.
+          fmt = fmt.copyWith(color: fmt.color ?? 0xFF0563C1, underline: true);
+        }
+      }
+    }
+    return fmt;
+  }
+
+  List<DocBlock> _readTextBoxes(XmlElement p, _DocxStyles styles) {
+    final blocks = <DocBlock>[];
+    for (final content in p.descendants.whereType<XmlElement>()) {
+      if (content.name.local != 'txbxContent') continue;
+      for (final child in content.children.whereType<XmlElement>()) {
+        if (child.name.local == 'p') {
+          final block = _readParagraph(child, styles, allowTextBoxContent: true);
+          if (block.type == BlockType.pageBreak || block.text.trim().isNotEmpty || block.runs.isNotEmpty) {
+            blocks.add(block);
+          }
+        } else if (child.name.local == 'tbl') {
+          blocks.add(_readTable(child));
+        }
+      }
+    }
+    return blocks;
   }
 
   TableBlock _readTable(XmlElement tbl) {
@@ -659,6 +704,7 @@ class DocxFilter extends OfficeFilter {
       if (xml == null) return null;
       final parts = <String>[];
       var hasPageField = false;
+      var align = 0;
       for (final p in xml.rootElement.descendants.whereType<XmlElement>()) {
         if (p.name.local != 'p') continue;
         final buffer = StringBuffer();
@@ -668,10 +714,17 @@ class DocxFilter extends OfficeFilter {
             hasPageField = true;
           }
         }
+        final pPr = _childLocal(p, 'pPr');
+        final jc = pPr == null ? null : _childLocal(pPr, 'jc');
+        final jv = jc == null ? null : _attrVal(jc, 'val');
+        if (jv == 'center') align = 1;
+        if (jv == 'right' || jv == 'end') align = 2;
         final t = buffer.toString().trim();
         if (t.isNotEmpty) parts.add(t);
       }
       if (isFooter && hasPageField) doc.showPageNumber = true;
+      if (isFooter) doc.footerAlign = align;
+      else doc.headerAlign = align;
       return parts.join('    ');
     }
 
@@ -758,13 +811,14 @@ class DocxFilter extends OfficeFilter {
     final hasHeader = doc.headerText.trim().isNotEmpty;
     final hasFooter = doc.footerText.trim().isNotEmpty;
     if (hasHeader) {
-      writer.addXmlPart('word/header1.xml', _headerFooterXml(doc.headerText, 'hdr'),
+      writer.addXmlPart('word/header1.xml', _headerFooterXml(doc.headerText, 'hdr', align: doc.headerAlign),
           'application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml');
     }
     if (hasFooter) {
       writer.addXmlPart(
           'word/footer1.xml',
-          _headerFooterXml(doc.footerText, 'ftr', pageNumber: doc.showPageNumber),
+          _headerFooterXml(doc.footerText, 'ftr',
+              pageNumber: doc.showPageNumber, align: doc.footerAlign),
           'application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml');
     }
     writer.addXmlPart(
@@ -1059,9 +1113,11 @@ class DocxFilter extends OfficeFilter {
     return buffer.toString();
   }
 
-  String _headerFooterXml(String text, String tag, {bool pageNumber = false}) {
+  String _headerFooterXml(String text, String tag,
+      {bool pageNumber = false, int align = 0}) {
+    final jc = align == 1 ? 'center' : (align == 2 ? 'right' : 'left');
     final buffer = StringBuffer('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
-      ..write('<w:$tag xmlns:w="$_wNs" xmlns:r="$_rNs"><w:p><w:pPr><w:jc w:val="center"/></w:pPr>')
+      ..write('<w:$tag xmlns:w="$_wNs" xmlns:r="$_rNs"><w:p><w:pPr><w:jc w:val="$jc"/></w:pPr>')
       ..write('<w:r><w:rPr><w:rFonts w:ascii="微软雅黑" w:eastAsia="微软雅黑" w:hAnsi="微软雅黑"/>'
           '<w:color w:val="7F8697"/><w:sz w:val="18"/></w:rPr>')
       ..write('<w:t xml:space="preserve">${esc(text)}</w:t></w:r></w:p>');

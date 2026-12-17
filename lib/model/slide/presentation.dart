@@ -316,6 +316,102 @@ class SlideShape {
       );
 }
 
+class SlideChartSeries {
+  SlideChartSeries({
+    this.name = '',
+    List<double>? values,
+    this.color,
+  }) : values = values ?? <double>[];
+
+  String name;
+  List<double> values;
+  int? color;
+
+  Map<String, dynamic> toJson() => {
+        'n': name,
+        'v': values,
+        if (color != null) 'c': color,
+      };
+
+  static SlideChartSeries fromJson(Map<String, dynamic> j) => SlideChartSeries(
+        name: j['n'] as String? ?? '',
+        values: ((j['v'] as List?) ?? const [])
+            .map((e) => (e as num).toDouble())
+            .toList(),
+        color: j['c'] as int?,
+      );
+
+  SlideChartSeries clone() => SlideChartSeries.fromJson(toJson());
+}
+
+/// Chart imported from a `c:chart` part, rendered from its cached values.
+class SlideChart {
+  SlideChart({
+    required this.id,
+    required this.type,
+    required this.x,
+    required this.y,
+    required this.width,
+    required this.height,
+    this.title = '',
+    List<String>? categories,
+    List<SlideChartSeries>? series,
+    this.legend = true,
+    this.pieColors,
+  })  : categories = categories ?? <String>[],
+        series = series ?? <SlideChartSeries>[];
+
+  final String id;
+
+  /// column / bar / line / pie.
+  String type;
+  double x;
+  double y;
+  double width;
+  double height;
+  String title;
+  List<String> categories;
+  List<SlideChartSeries> series;
+  bool legend;
+
+  /// Per-slice color overrides for pie charts.
+  Map<int, int>? pieColors;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'ty': type,
+        'x': x,
+        'y': y,
+        'w': width,
+        'h': height,
+        'ti': title,
+        'cat': categories,
+        'ser': series.map((e) => e.toJson()).toList(),
+        if (!legend) 'lg': 0,
+        if (pieColors != null) 'pc': pieColors!.map((k, v) => MapEntry('$k', v)),
+      };
+
+  static SlideChart fromJson(Map<String, dynamic> j) => SlideChart(
+        id: j['id'] as String,
+        type: j['ty'] as String? ?? 'column',
+        x: (j['x'] as num).toDouble(),
+        y: (j['y'] as num).toDouble(),
+        width: (j['w'] as num).toDouble(),
+        height: (j['h'] as num).toDouble(),
+        title: j['ti'] as String? ?? '',
+        categories: ((j['cat'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .toList(),
+        series: ((j['ser'] as List?) ?? const [])
+            .map((e) => SlideChartSeries.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        legend: j['lg'] != 0,
+        pieColors: (j['pc'] as Map?)?.map((k, v) => MapEntry(int.parse(k.toString()), v as int)),
+      );
+
+  SlideChart clone() => SlideChart.fromJson(toJson());
+}
+
 String newShapeId() => 'sp${DateTime.now().microsecondsSinceEpoch}${_shapeSeq++}';
 int _shapeSeq = 0;
 /// Raster picture placed on a slide (decoded from ppt/media/*).
@@ -450,6 +546,7 @@ class Slide {
     List<SlideShape>? shapes,
     List<SlideImage>? images,
     List<SlideTable>? tables,
+    List<SlideChart>? charts,
     this.background = 0xFFFFFFFF,
     this.backgroundColors,
     this.backgroundStops,
@@ -457,13 +554,15 @@ class Slide {
     this.notes = '',
   })  : shapes = shapes ?? <SlideShape>[],
         images = images ?? <SlideImage>[],
-        tables = tables ?? <SlideTable>[];
+        tables = tables ?? <SlideTable>[],
+        charts = charts ?? <SlideChart>[];
 
   final String id;
   SlideLayout layout;
   final List<SlideShape> shapes;
   final List<SlideImage> images;
   final List<SlideTable> tables;
+  final List<SlideChart> charts;
   int background;
 
   /// Optional linear gradient background (overrides [background]).
@@ -497,6 +596,7 @@ class Slide {
         'shapes': shapes.map((s) => s.toJson()).toList(),
         if (images.isNotEmpty) 'imgs': images.map((i) => i.toJson()).toList(),
         if (tables.isNotEmpty) 'tbls': tables.map((t) => t.toJson()).toList(),
+        if (charts.isNotEmpty) 'charts': charts.map((c) => c.toJson()).toList(),
       };
 
   static Slide fromJson(Map<String, dynamic> j) => Slide(
@@ -515,6 +615,9 @@ class Slide {
             .toList(),
         tables: ((j['tbls'] as List?) ?? const [])
             .map((t) => SlideTable.fromJson(t as Map<String, dynamic>))
+            .toList(),
+        charts: ((j['charts'] as List?) ?? const [])
+            .map((c) => SlideChart.fromJson(c as Map<String, dynamic>))
             .toList(),
       );
 

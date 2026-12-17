@@ -225,7 +225,11 @@ class _PageView extends StatelessWidget {
               top: layout.marginTop * 0.42,
               child: Text(
                 doc.headerText.isEmpty ? '' : doc.headerText,
-                textAlign: TextAlign.center,
+                textAlign: doc.headerAlign == 1
+                    ? TextAlign.center
+                    : doc.headerAlign == 2
+                        ? TextAlign.right
+                        : TextAlign.left,
                 style: Wps.base(size: 9 * zoom, color: Wps.textTertiary),
               ),
             ),
@@ -234,7 +238,11 @@ class _PageView extends StatelessWidget {
               right: layout.marginLeft,
               bottom: layout.marginTop * 0.4,
               child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisAlignment: doc.footerAlign == 2
+                    ? MainAxisAlignment.end
+                    : doc.footerAlign == 1
+                        ? MainAxisAlignment.center
+                        : MainAxisAlignment.start,
                 children: [
                   if (doc.footerText.isNotEmpty)
                     Text(doc.footerText,

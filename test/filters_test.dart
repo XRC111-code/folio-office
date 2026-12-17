@@ -243,6 +243,40 @@ void main() {
     expect(t.headerRowCount, 2);
   });
 
+  test('pptx chart data survives an export/import round trip', () async {
+    final prs = Presentation(title: 'chart');
+    prs.slides.clear();
+    final slide = Slide(id: 's1', layout: SlideLayout.blank);
+    slide.charts.add(SlideChart(
+      id: 'chart1',
+      type: 'column',
+      x: 40,
+      y: 60,
+      width: 600,
+      height: 360,
+      title: '季度营收',
+      categories: ['Q1', 'Q2', 'Q3'],
+      series: [
+        SlideChartSeries(name: 'Folio', values: [12, 18, 25], color: 0xFF2F6FED),
+        SlideChartSeries(name: '竞品', values: [10, 14, 19]),
+      ],
+    ));
+    prs.slides.add(slide);
+    final filter = FilterRegistry.instance.byId('ooxml.pptx')!;
+    final bytes = await filter.exportDocument(prs);
+    final back = await filter.importDocument(FileProbe('chart.pptx', bytes)) as Presentation;
+    final charts = back.slides.first.charts;
+    expect(charts.length, 1);
+    final c = charts.first;
+    expect(c.type, 'column');
+    expect(c.title, '季度营收');
+    expect(c.categories, ['Q1', 'Q2', 'Q3']);
+    expect(c.series.length, 2);
+    expect(c.series.first.name, 'Folio');
+    expect(c.series.first.values, [12, 18, 25]);
+    expect(c.series.first.color, 0xFF2F6FED);
+  });
+
   test('native folio format round trips every module', () async {
     final docs = <OfficeDocument>[
       TextDocument.sample(),

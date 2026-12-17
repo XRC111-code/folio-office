@@ -226,6 +226,8 @@ class SlideCanvas extends StatelessWidget {
             _SlidePicture(image: image, scale: scale),
           for (final table in slide.tables)
             _SlideTableItem(table: table, scale: scale),
+          for (final chart in slide.charts)
+            _SlideChartItem(chart: chart, scale: scale),
           for (final shape in slide.shapes)
             _ShapeItem(
               key: ValueKey<String>('${slide.id}-${shape.id}'),
@@ -351,6 +353,264 @@ class _SlideTableItem extends StatelessWidget {
       ),
     );
   }
+}
+
+class _SlideChartItem extends StatelessWidget {
+  const _SlideChartItem({required this.chart, required this.scale});
+
+  final SlideChart chart;
+  final double scale;
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned(
+      left: chart.x * scale,
+      top: chart.y * scale,
+      width: math.max(1, chart.width * scale),
+      height: math.max(1, chart.height * scale),
+      child: CustomPaint(painter: _ChartPainter(chart: chart, scale: scale)),
+    );
+  }
+}
+
+class _ChartPainter extends CustomPainter {
+  _ChartPainter({required this.chart, required this.scale});
+
+  final SlideChart chart;
+  final double scale;
+
+  static const _palette = <int>[
+    0xFF4472C4,
+    0xFFED7D31,
+    0xFFA5A5A5,
+    0xFFFFC000,
+    0xFF5B9BD5,
+    0xFF70AD47,
+  ];
+
+  TextPainter _tp(String text, double size, {Color color = const Color(0xFF404040), FontWeight weight = FontWeight.w400, double? maxWidth}) {
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          fontSize: size,
+          color: color,
+          fontWeight: weight,
+          height: 1.1,
+          fontFamily: '微软雅黑',
+          fontFamilyFallback: const ['Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', 'Noto Sans CJK SC'],
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+      ellipsis: '…',
+    )..layout(maxWidth: maxWidth ?? double.infinity);
+    return tp;
+  }
+
+  String _fmt(double v) {
+    if ((v - v.roundToDouble()).abs() < 0.005) return v.round().toString();
+    return v.toStringAsFixed(1);
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final baseFont = 10.5 * _ptToPx * scale;
+    final paint = Paint()..color = Colors.white;
+    canvas.drawRect(Offset.zero & size, paint);
+
+    var top = 6.0 * scale;
+    if (chart.title.isNotEmpty) {
+      final tp = _tp(chart.title, 13 * _ptToPx * scale,
+          color: const Color(0xFF1F2937), weight: FontWeight.w600, maxWidth: w - 16 * scale);
+      tp.paint(canvas, Offset((w - tp.width) / 2, top));
+      top += tp.height + 4 * scale;
+    }
+
+    if (chart.type == 'pie') {
+      _paintPie(canvas, size, top, baseFont);
+      return;
+    }
+
+    // Legend for column / bar / line charts.
+    if (chart.legend && chart.series.isNotEmpty) {
+      var lx = 10 * scale;
+      for (final s in chart.series) {
+        final color = Color(s.color ?? _palette[chart.series.indexOf(s) % _palette.length]);
+        canvas.drawRect(Rect.fromLTWH(lx, top + 2 * scale, 9 * scale, 9 * scale), Paint()..color = color);
+        lx += 13 * scale;
+        final label = s.name.isEmpty ? '系列' : s.name;
+        final tp = _tp(label, baseFont, color: const Color(0xFF404040));
+        tp.paint(canvas, Offset(lx, top));
+        lx += tp.width + 14 * scale;
+        if (lx > w - 20 * scale) break;
+      }
+      top += 14 * _ptToPx * scale;
+    }
+
+    double maxV = 0, minV = 0;
+    for (final s in chart.series) {
+      for (final v in s.values) {
+        if (v > maxV) maxV = v;
+        if (v < minV) minV = v;
+      }
+    }
+    if (maxV == minV) maxV = minV + 1;
+    final range = maxV - minV;
+    maxV += range * 0.08;
+    if (minV < 0) minV -= range * 0.08;
+
+    final left = 34 * scale;
+    final right = 10 * scale;
+    final bottom = 22 * scale;
+    final plot = Rect.fromLTRB(left, top, w - right, h - bottom);
+    if (plot.width <= 4 || plot.height <= 4) return;
+
+    // Gridlines + value labels.
+    const ticks = 4;
+    final gridPaint = Paint()..color = const Color(0xFFD9DEE5)..strokeWidth = math.max(0.5, 0.7 * scale);
+    for (var i = 0; i <= ticks; i++) {
+      final v = minV + (maxV - minV) * i / ticks;
+      final y = plot.bottom - plot.height * i / ticks;
+      canvas.drawLine(Offset(plot.left, y), Offset(plot.right, y), gridPaint);
+      final tp = _tp(_fmt(v), baseFont * 0.9, color: const Color(0xFF666666));
+      tp.paint(canvas, Offset(plot.left - tp.width - 4 * scale, y - tp.height / 2));
+    }
+    final axisPaint = Paint()..color = const Color(0xFF9AA3B2)..strokeWidth = math.max(0.6, 0.8 * scale);
+    canvas.drawLine(plot.bottomLeft, plot.bottomRight, axisPaint);
+    canvas.drawLine(plot.topLeft, plot.bottomLeft, axisPaint);
+
+    final cats = chart.categories;
+    final catCount = math.max(
+      cats.length,
+      chart.series.fold<int>(0, (m, s) => math.max(m, s.values.length)),
+    );
+    if (catCount == 0) return;
+
+    double yFor(double v) => plot.bottom - (v - minV) / (maxV - minV) * plot.height;
+
+    if (chart.type == 'bar') {
+      // Horizontal bars: categories on the y axis.
+      final groupH = plot.height / catCount;
+      final barH = groupH * 0.7 / math.max(1, chart.series.length);
+      final xFor = (double v) => plot.left + (v - minV) / (maxV - minV) * plot.width;
+      for (var c = 0; c < catCount; c++) {
+        final cy = plot.top + groupH * c;
+        final label = c < cats.length ? cats[c] : '';
+        final tp = _tp(label, baseFont * 0.9, color: const Color(0xFF404040), maxWidth: left - 4 * scale);
+        tp.paint(canvas, Offset(plot.left - tp.width - 4 * scale, cy + groupH / 2 - tp.height / 2));
+        for (var si = 0; si < chart.series.length; si++) {
+          final s = chart.series[si];
+          if (c >= s.values.length) continue;
+          final v = s.values[c];
+          final x0 = xFor(0);
+          final x1 = xFor(v);
+          final rect = Rect.fromLTRB(math.min(x0, x1), cy + groupH * 0.15 + barH * si,
+              math.max(x0, x1), cy + groupH * 0.15 + barH * (si + 1));
+          canvas.drawRect(rect, Paint()..color = Color(s.color ?? _palette[si % _palette.length]));
+        }
+      }
+      return;
+    }
+
+    // Column chart / line chart share the vertical plot.
+    final groupW = plot.width / catCount;
+    final plotInnerLeft = chart.type == 'column' ? plot.left : plot.left;
+    final groupWidth = (plot.right - plotInnerLeft) / catCount;
+    final barW = groupWidth * 0.7 / math.max(1, chart.series.length);
+    final zeroY = yFor(0.0 < minV ? minV : (0.0 > maxV ? maxV : 0.0));
+
+    for (var c = 0; c < catCount; c++) {
+      final label = c < cats.length ? cats[c] : '';
+      if (label.isNotEmpty) {
+        final tp = _tp(label, baseFont * 0.88, color: const Color(0xFF404040), maxWidth: groupWidth);
+        tp.paint(canvas, Offset(plot.left + groupWidth * c + (groupWidth - tp.width) / 2, plot.bottom + 5 * scale));
+      }
+    }
+
+    if (chart.type == 'column') {
+      for (var si = 0; si < chart.series.length; si++) {
+        final s = chart.series[si];
+        final color = Color(s.color ?? _palette[si % _palette.length]);
+        for (var c = 0; c < s.values.length && c < catCount; c++) {
+          final v = s.values[c];
+          final x = plot.left + groupWidth * c + groupWidth * 0.15 + barW * si;
+          final y1 = yFor(v);
+          final rect = Rect.fromLTRB(x, math.min(y1, zeroY), x + barW, math.max(y1, zeroY));
+          canvas.drawRect(rect, Paint()..color = color);
+        }
+      }
+    } else if (chart.type == 'line') {
+      for (var si = 0; si < chart.series.length; si++) {
+        final s = chart.series[si];
+        final color = Color(s.color ?? _palette[si % _palette.length]);
+        final line = Paint()
+          ..color = color
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = math.max(1.0, 2.2 * scale)
+          ..strokeJoin = StrokeJoin.round;
+        final path = Path();
+        var started = false;
+        for (var c = 0; c < s.values.length && c < catCount; c++) {
+          final x = plot.left + groupWidth * c + groupWidth / 2;
+          final y = yFor(s.values[c]);
+          if (!started) {
+            path.moveTo(x, y);
+            started = true;
+          } else {
+            path.lineTo(x, y);
+          }
+          canvas.drawCircle(Offset(x, y), math.max(1.4, 2.6 * scale), Paint()..color = color);
+        }
+        canvas.drawPath(path, line);
+      }
+    }
+  }
+
+  void _paintPie(Canvas canvas, Size size, double top, double baseFont) {
+    final w = size.width;
+    final h = size.height;
+    if (chart.series.isEmpty) return;
+    final values = chart.series.first.values;
+    if (values.isEmpty) return;
+    final total = values.fold<double>(0, (a, b) => a + b.abs());
+    if (total <= 0) return;
+
+    final legendItems = <MapEntry<String, Color>>[];
+    final legendH = chart.legend ? 18 * _ptToPx * scale : 0.0;
+    final area = Rect.fromLTRB(8 * scale, top, w - 8 * scale, h - legendH - 4 * scale);
+    final radius = math.min(area.width, area.height) / 2 * 0.92;
+    final center = area.center;
+    var start = -math.pi / 2;
+    for (var i = 0; i < values.length; i++) {
+      final v = values[i].abs();
+      final sweep = total == 0 ? 0.0 : v / total * math.pi * 2;
+      final color = Color(chart.pieColors?[i] ?? _palette[i % _palette.length]);
+      canvas.drawArc(Rect.fromCircle(center: center, radius: radius), start, sweep, true, Paint()..color = color);
+      final label = i < chart.categories.length ? chart.categories[i] : '项目 ${i + 1}';
+      legendItems.add(MapEntry(label, color));
+      start += sweep;
+    }
+    if (chart.legend && legendItems.isNotEmpty) {
+      final totalW = w - 16 * scale;
+      final perRow = math.max(1, legendItems.length);
+      final itemW = totalW / perRow;
+      var lx = 8 * scale;
+      final ly = h - legendH + 2 * scale;
+      for (final item in legendItems) {
+        canvas.drawRect(Rect.fromLTWH(lx, ly + 2 * scale, 8 * scale, 8 * scale), Paint()..color = item.value);
+        final tp = _tp(item.key, baseFont * 0.9, color: const Color(0xFF404040), maxWidth: itemW - 12 * scale);
+        tp.paint(canvas, Offset(lx + 11 * scale, ly));
+        lx += itemW;
+        if (lx > w) break;
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _ChartPainter oldDelegate) => oldDelegate.chart != chart || oldDelegate.scale != scale;
 }
 
 class _ShapeItem extends StatelessWidget {

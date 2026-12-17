@@ -93,6 +93,17 @@ class FileProbe {
     final pkg = package;
     if (pkg == null) return null;
     final types = pkg.contentTypesRaw;
+    // Embedded workbooks / documents also add their content types to the
+    // package, so identify the family from the main part override first.
+    if (RegExp(r'PartName="/word/document\.xml"[^>]*wordprocessingml').hasMatch(types)) {
+      return 'word';
+    }
+    if (RegExp(r'PartName="/xl/workbook\.xml"[^>]*spreadsheetml').hasMatch(types)) {
+      return 'excel';
+    }
+    if (RegExp(r'PartName="/ppt/presentation\.xml"[^>]*presentationml').hasMatch(types)) {
+      return 'powerpoint';
+    }
     if (types.contains('wordprocessingml')) return 'word';
     if (types.contains('spreadsheetml')) return 'excel';
     if (types.contains('presentationml')) return 'powerpoint';

@@ -541,6 +541,8 @@ class TextDocument extends OfficeDocument {
     this.headerText = '',
     this.footerText = '',
     this.showPageNumber = true,
+    this.headerAlign = 0,
+    this.footerAlign = 0,
   })  : blocks = blocks ?? <DocBlock>[],
         _pageSetup = pageSetup ?? PageSetup(),
         super(kind: DocKind.text, id: id ?? nextDocumentId(), title: title);
@@ -552,6 +554,10 @@ class TextDocument extends OfficeDocument {
   String headerText;
   String footerText;
   bool showPageNumber;
+
+  /// 0 left, 1 center, 2 right.
+  int headerAlign;
+  int footerAlign;
 
   @override
   PageSetup get pageSetup => _pageSetup;

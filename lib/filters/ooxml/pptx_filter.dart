@@ -154,13 +154,59 @@ class PptxFilter extends OfficeFilter {
     final container = spTree ?? doc.rootElement;
     var shapeIndex = 0;
 
-    for (final sp in container.children.whereType<XmlElement>()) {
+    // Flatten group shapes (p:grpSp) into slide coordinates.
+    final flat = <_FlatEl>[];
+    void collect(XmlElement el, List<double> t) {
+      final name = el.name.local;
+      if (name == 'grpSp') {
+        var nt = t;
+        final grpPr = _child(el, 'grpSpPr');
+        final xfrm = grpPr == null ? null : _child(grpPr, 'xfrm');
+        if (xfrm != null) {
+          final off = _child(xfrm, 'off');
+          final ext = _child(xfrm, 'ext');
+          final chOff = _child(xfrm, 'chOff');
+          final chExt = _child(xfrm, 'chExt');
+          double d(XmlElement? e, String a, double fallback) =>
+              e == null ? fallback : (double.tryParse(_attr(e, a) ?? '') ?? fallback);
+          final gx = d(off, 'x', 0), gy = d(off, 'y', 0);
+          final gcx = d(ext, 'cx', 1), gcy = d(ext, 'cy', 1);
+          final cx0 = d(chOff, 'x', 0), cy0 = d(chOff, 'y', 0);
+          final ccx = d(chExt, 'cx', gcx == 0 ? 1 : gcx);
+          final ccy = d(chExt, 'cy', gcy == 0 ? 1 : gcy);
+          final rx = ccx == 0 ? 1 : gcx / ccx;
+          final ry = ccy == 0 ? 1 : gcy / ccy;
+          nt = [
+            t[0] + t[2] * (gx - cx0 * rx),
+            t[1] + t[3] * (gy - cy0 * ry),
+            t[2] * rx,
+            t[3] * ry,
+          ];
+        }
+        for (final child in el.children.whereType<XmlElement>()) {
+          collect(child, nt);
+        }
+        return;
+      }
+      if (name == 'sp' || name == 'pic' || name == 'graphicFrame') {
+        flat.add(_FlatEl(el, t));
+      }
+    }
+    for (final child in container.children.whereType<XmlElement>()) {
+      collect(child, const [0.0, 0.0, 1.0, 1.0]);
+    }
+
+    for (final entry in flat) {
+      final sp = entry.element;
+      final tr = entry.transform;
+      final isGrouped = tr[0] != 0 || tr[1] != 0 || tr[2] != 1 || tr[3] != 1;
       if (sp.name.local == 'pic') {
-        _readPicture(slide, sp, pkg, slideDir, relTargets);
+        _readPicture(slide, sp, pkg, slideDir, relTargets, transform: tr);
         continue;
       }
       if (sp.name.local == 'graphicFrame') {
-        _readGraphicFrame(slide, sp, theme);
+        _readGraphicFrame(slide, sp, theme,
+            transform: tr, pkg: pkg, slideDir: slideDir, relTargets: relTargets);
         continue;
       }
       if (sp.name.local != 'sp') continue;
@@ -218,6 +264,13 @@ class PptxFilter extends OfficeFilter {
             cx = slideW * 0.84;
             cy = slideH * 0.6;
         }
+      }
+
+      if (isGrouped) {
+        x = tr[0] + tr[2] * x;
+        y = tr[1] + tr[3] * y;
+        cx = cx * tr[2];
+        cy = cy * tr[3];
       }
 
       final prstGeom = spPr == null ? null : _child(spPr, 'prstGeom');
@@ -888,8 +941,9 @@ class PptxFilter extends OfficeFilter {
     XmlElement pic,
     OoxmlPackage? pkg,
     String slideDir,
-    Map<String, String> relTargets,
-  ) {
+    Map<String, String> relTargets, {
+    List<double> transform = const [0.0, 0.0, 1.0, 1.0],
+  }) {
     if (pkg == null) return;
     final spPr = _child(pic, 'spPr');
     final xfrm = spPr == null ? null : _child(spPr, 'xfrm');
@@ -904,13 +958,21 @@ class PptxFilter extends OfficeFilter {
     final resolved = _resolvePartPath(slideDir, target);
     final bytes = pkg.readBytes(resolved);
     if (bytes == null || bytes.isEmpty) return;
+    var px = Units.emuToPx(double.tryParse(_attr(off, 'x') ?? '0') ?? 0);
+    var py = Units.emuToPx(double.tryParse(_attr(off, 'y') ?? '0') ?? 0);
+    var pw = math.max(1.0, Units.emuToPx(double.tryParse(_attr(ext, 'cx') ?? '0') ?? 0));
+    var ph = math.max(1.0, Units.emuToPx(double.tryParse(_attr(ext, 'cy') ?? '0') ?? 0));
+    px = transform[0] + transform[2] * px;
+    py = transform[1] + transform[3] * py;
+    pw *= transform[2];
+    ph *= transform[3];
     slide.images.add(SlideImage(
       id: 'img${slide.images.length + 1}',
       bytes: bytes,
-      x: Units.emuToPx(double.tryParse(_attr(off, 'x') ?? '0') ?? 0),
-      y: Units.emuToPx(double.tryParse(_attr(off, 'y') ?? '0') ?? 0),
-      width: math.max(1, Units.emuToPx(double.tryParse(_attr(ext, 'cx') ?? '0') ?? 0)),
-      height: math.max(1, Units.emuToPx(double.tryParse(_attr(ext, 'cy') ?? '0') ?? 0)),
+      x: px,
+      y: py,
+      width: pw,
+      height: ph,
     ));
   }
 
@@ -929,7 +991,19 @@ class PptxFilter extends OfficeFilter {
     return parts.join('/');
   }
 
-  void _readGraphicFrame(Slide slide, XmlElement frame, Map<String, int> theme) {
+  void _readGraphicFrame(
+    Slide slide,
+    XmlElement frame,
+    Map<String, int> theme, {
+    List<double> transform = const [0.0, 0.0, 1.0, 1.0],
+    OoxmlPackage? pkg,
+    String slideDir = 'ppt/slides',
+    Map<String, String> relTargets = const {},
+  }) {
+    final chartEl = _first(frame, 'chart');
+    if (chartEl != null) {
+      _readChart(slide, frame, chartEl, theme, transform, pkg, slideDir, relTargets);
+    }
     final tbl = _first(frame, 'tbl');
     if (tbl == null) return;
     final xfrm = _first(frame, 'xfrm');
@@ -1025,15 +1099,227 @@ class PptxFilter extends OfficeFilter {
     final w = Units.emuToPx(double.tryParse(_attr(ext ?? frame, 'cx') ?? '0') ?? 0);
     var h = Units.emuToPx(double.tryParse(_attr(ext ?? frame, 'cy') ?? '0') ?? 0);
     if (h <= 0) h = totalHeight;
+    var tx = Units.emuToPx(double.tryParse(_attr(off ?? frame, 'x') ?? '0') ?? 0);
+    var ty = Units.emuToPx(double.tryParse(_attr(off ?? frame, 'y') ?? '0') ?? 0);
+    tx = transform[0] + transform[2] * tx;
+    ty = transform[1] + transform[3] * ty;
+    final tw = math.max(1.0, w) * transform[2];
+    final th = math.max(1.0, h) * transform[3];
     slide.tables.add(SlideTable(
       id: 'tbl${slide.tables.length + 1}',
-      x: Units.emuToPx(double.tryParse(_attr(off ?? frame, 'x') ?? '0') ?? 0),
-      y: Units.emuToPx(double.tryParse(_attr(off ?? frame, 'y') ?? '0') ?? 0),
-      width: math.max(1, w),
-      height: math.max(1, h),
-      columnWidths: colWidths,
+      x: tx,
+      y: ty,
+      width: tw,
+      height: th,
+      columnWidths: [for (final cw in colWidths) cw * transform[2]],
       rows: rows,
     ));
+  }
+
+  void _readChart(
+    Slide slide,
+    XmlElement frame,
+    XmlElement chartEl,
+    Map<String, int> theme,
+    List<double> transform,
+    OoxmlPackage? pkg,
+    String slideDir,
+    Map<String, String> relTargets,
+  ) {
+    if (pkg == null) return;
+    final rid = _attr(chartEl, 'id');
+    if (rid == null) return;
+    final target = relTargets[rid];
+    if (target == null) return;
+    final chartPath = _resolvePartPath(slideDir, target);
+    final xml = pkg.readXml(chartPath);
+    if (xml == null) return;
+    final root = xml.rootElement;
+    final plotArea = _first(root, 'plotArea');
+    if (plotArea == null) return;
+
+    XmlElement? plot;
+    String type = 'column';
+    for (final child in plotArea.children.whereType<XmlElement>()) {
+      final n = child.name.local;
+      if (n == 'barChart' || n == 'bar3DChart') {
+        plot = child;
+        final dirEl = _child(child, 'barDir');
+        type = (_attr(dirEl ?? child, 'val') ?? 'col') == 'bar' ? 'bar' : 'column';
+        break;
+      }
+      if (n == 'lineChart' || n == 'line3DChart') {
+        plot = child;
+        type = 'line';
+        break;
+      }
+      if (n == 'pieChart' || n == 'pie3DChart' || n == 'doughnutChart' || n == 'ofPieChart') {
+        plot = child;
+        type = 'pie';
+        break;
+      }
+      if (n == 'areaChart' || n == 'area3DChart') {
+        plot = child;
+        type = 'line';
+        break;
+      }
+    }
+    if (plot == null) return;
+
+    // Categories (first series).
+    final categories = <String>[];
+    String? catPath;
+    void readCache(XmlElement? container, List<String> out) {
+      if (container == null) return;
+      final strCache = _first(container, 'strCache');
+      final numCache = _first(container, 'numCache');
+      final cache = strCache ?? numCache;
+      final pts = cache == null ? null : _first(cache, 'pt');
+      if (cache == null) return;
+      final items = <MapEntry<int, String>>[];
+      for (final pt in cache.descendants.whereType<XmlElement>()) {
+        if (pt.name.local != 'pt') continue;
+        final idx = int.tryParse(_attr(pt, 'idx') ?? '') ?? 0;
+        final v = _child(pt, 'v');
+        if (v != null) items.add(MapEntry(idx, v.innerText));
+      }
+      items.sort((a, b) => a.key.compareTo(b.key));
+      out.addAll(items.map((e) => e.value));
+    }
+
+    final series = <SlideChartSeries>[];
+    final palette = <int>[
+      theme['accent1'] ?? 0xFF4472C4,
+      theme['accent2'] ?? 0xFFED7D31,
+      theme['accent3'] ?? 0xFFA5A5A5,
+      theme['accent4'] ?? 0xFFFFC000,
+      theme['accent5'] ?? 0xFF5B9BD5,
+      theme['accent6'] ?? 0xFF70AD47,
+    ];
+    var sIdx = 0;
+    for (final ser in plot.children.whereType<XmlElement>()) {
+      if (ser.name.local != 'ser') continue;
+      final s = SlideChartSeries();
+      final tx = _child(ser, 'tx');
+      if (tx != null) {
+        final v = _first(tx, 'v');
+        if (v != null) s.name = v.innerText;
+        if (s.name.isEmpty) {
+          final strs = <String>[];
+          readCache(tx, strs);
+          if (strs.isNotEmpty) s.name = strs.first;
+        }
+      }
+      final cat = _child(ser, 'cat') ?? _child(ser, 'xVal');
+      if (cat != null && categories.isEmpty) {
+        final container = _first(cat, 'strRef') ?? _first(cat, 'numRef') ?? cat;
+        final catValues = <String>[];
+        readCache(container, catValues);
+        categories.addAll(catValues);
+      }
+      final val = _child(ser, 'val') ?? _child(ser, 'yVal');
+      if (val != null) {
+        final container = _first(val, 'numRef') ?? val;
+        final numCache = _first(container, 'numCache');
+        if (numCache != null) {
+          final items = <MapEntry<int, double>>[];
+          for (final pt in numCache.descendants.whereType<XmlElement>()) {
+            if (pt.name.local != 'pt') continue;
+            final idx = int.tryParse(_attr(pt, 'idx') ?? '') ?? 0;
+            final v = _child(pt, 'v');
+            final d = v == null ? null : double.tryParse(v.innerText);
+            if (d != null) items.add(MapEntry(idx, d));
+          }
+          items.sort((a, b) => a.key.compareTo(b.key));
+          s.values.addAll(items.map((e) => e.value));
+        }
+      }
+      final spPr = _child(ser, 'spPr');
+      if (spPr != null) {
+        final sf = _child(spPr, 'solidFill');
+        if (sf != null) s.color = _resolveColor(sf, theme);
+        else {
+          final ln = _child(spPr, 'ln');
+          final lsf = ln == null ? null : _child(ln, 'solidFill');
+          if (lsf != null) s.color = _resolveColor(lsf, theme);
+        }
+      }
+      s.color ??= palette[sIdx % palette.length];
+      sIdx++;
+      series.add(s);
+    }
+    if (series.isEmpty) return;
+
+    // Pie slice colors can be overridden per data point (c:dPt).
+    Map<int, int>? pieColors;
+    if (type == 'pie') {
+      for (final ser in plot.children.whereType<XmlElement>()) {
+        if (ser.name.local != 'ser') continue;
+        final dPts = <int, int>{};
+        for (final dPt in ser.children.whereType<XmlElement>()) {
+          if (dPt.name.local != 'dPt') continue;
+          final idx = int.tryParse(_attr(_child(dPt, 'idx') ?? dPt, 'val') ?? '') ?? 0;
+          final spPr = _child(dPt, 'spPr');
+          final sf = spPr == null ? null : _child(spPr, 'solidFill');
+          final c = sf == null ? null : _resolveColor(sf, theme);
+          if (c != null) dPts[idx] = c;
+        }
+        if (dPts.isNotEmpty) pieColors = dPts;
+        break;
+      }
+      // Fill any slices without explicit colours from the theme accents.
+      final accents = <int>[
+        theme['accent1'] ?? 0xFF4472C4,
+        theme['accent2'] ?? 0xFFED7D31,
+        theme['accent3'] ?? 0xFFA5A5A5,
+        theme['accent4'] ?? 0xFFFFC000,
+        theme['accent5'] ?? 0xFF5B9BD5,
+        theme['accent6'] ?? 0xFF70AD47,
+      ];
+      final sliceCount = series.first.values.length;
+      pieColors ??= <int, int>{};
+      for (var i = 0; i < sliceCount; i++) {
+        pieColors.putIfAbsent(i, () => accents[i % accents.length]);
+      }
+    }
+
+    // Chart title.
+    String title = '';
+    final titleEl = _child(_child(root, 'chart') ?? root, 'title');
+    if (titleEl != null) {
+      final texts = <String>[];
+      for (final t in titleEl.descendants.whereType<XmlElement>()) {
+        if (t.name.local == 't') texts.add(t.innerText);
+      }
+      title = texts.join();
+    }
+    final legendEl = _child(_child(root, 'chart') ?? root, 'legend');
+    final xfrm = _first(frame, 'xfrm');
+    final off = xfrm == null ? null : _child(xfrm, 'off');
+    final ext = xfrm == null ? null : _child(xfrm, 'ext');
+    var cx = Units.emuToPx(double.tryParse(_attr(off ?? frame, 'x') ?? '0') ?? 0);
+    var cy = Units.emuToPx(double.tryParse(_attr(off ?? frame, 'y') ?? '0') ?? 0);
+    var cw = Units.emuToPx(double.tryParse(_attr(ext ?? frame, 'cx') ?? '0') ?? 0);
+    var ch = Units.emuToPx(double.tryParse(_attr(ext ?? frame, 'cy') ?? '0') ?? 0);
+    cx = transform[0] + transform[2] * cx;
+    cy = transform[1] + transform[3] * cy;
+    cw *= transform[2];
+    ch *= transform[3];
+
+    final chart = SlideChart(
+      id: 'chart${slide.charts.length + 1}',
+      type: type,
+      x: cx,
+      y: cy,
+      width: math.max(1, cw),
+      height: math.max(1, ch),
+      title: title,
+      categories: categories,
+      series: series,
+      legend: legendEl != null,
+      pieColors: pieColors,
+    );
+    slide.charts.add(chart);
   }
 
   // ---------------------------------------------------------------------------
@@ -1047,12 +1333,14 @@ class PptxFilter extends OfficeFilter {
 
     final slideRelIds = <String>[];
     var mediaIndex = 0;
+    var chartIndex = 0;
     final mediaExts = <String, String>{};
     for (var i = 0; i < presentation.slides.length; i++) {
       final id = 'rId${i + 2}';
       slideRelIds.add(id);
       final slide = presentation.slides[i];
       final imageRelIds = <String>[];
+      final chartRelIds = <String>[];
       final slideRels = <Map<String, String>>[
         {
           'id': 'rId1',
@@ -1074,9 +1362,22 @@ class PptxFilter extends OfficeFilter {
           'target': '../media/$name',
         });
       }
+      for (final chart in slide.charts) {
+        chartIndex++;
+        final chartPart = 'ppt/charts/chart$chartIndex.xml';
+        writer.addXmlPart(chartPart, _chartXml(chart),
+            'application/vnd.openxmlformats-officedocument.drawingml.chart+xml');
+        final rid = 'rId${slideRels.length + 1}';
+        chartRelIds.add(rid);
+        slideRels.add({
+          'id': rid,
+          'type': 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart',
+          'target': '../charts/chart$chartIndex.xml',
+        });
+      }
       writer.addXmlPart(
         'ppt/slides/slide${i + 1}.xml',
-        _slideXml(slide, presentation, imageRelIds),
+        _slideXml(slide, presentation, imageRelIds, chartRelIds),
         'application/vnd.openxmlformats-officedocument.presentationml.slide+xml',
       );
       writer.addRelationships('ppt/slides/_rels/slide${i + 1}.xml.rels', slideRels);
@@ -1159,6 +1460,93 @@ class PptxFilter extends OfficeFilter {
       },
     ]);
     return writer.encode();
+  }
+
+  String _chartFrameXml(SlideChart chart, String rid, int id) {
+    return '<p:graphicFrame><p:nvGraphicFramePr>'
+        '<p:cNvPr id="$id" name="Chart $id"/>'
+        '<p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>'
+        '<p:xfrm><a:off x="${Units.pxToEmu(chart.x)}" y="${Units.pxToEmu(chart.y)}"/>'
+        '<a:ext cx="${Units.pxToEmu(math.max(1, chart.width))}" cy="${Units.pxToEmu(math.max(1, chart.height))}"/>'
+        '</p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart">'
+        '<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="$rid"/>'
+        '</a:graphicData></a:graphic></p:graphicFrame>';
+  }
+
+  String _chartXml(SlideChart chart) {
+    const cNs = 'http://schemas.openxmlformats.org/drawingml/2006/chart';
+    final buffer = StringBuffer('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
+      ..write('<c:chartSpace xmlns:c="$cNs" xmlns:a="$_aNs" xmlns:r="$_rNs2">')
+      ..write('<c:chart><c:autoTitleDeleted val="${chart.title.isEmpty ? 1 : 0}"/>');
+    if (chart.title.isNotEmpty) {
+      buffer.write('<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr algn="ctr"/>'
+          '<a:r><a:rPr lang="zh-CN" sz="1400" b="1"/><a:t>${esc(chart.title)}</a:t></a:r>'
+          '</a:p></c:rich></c:tx><c:overlay val="0"/></c:title>');
+    }
+    buffer.write('<c:plotArea><c:layout/>');
+
+    String serXml(SlideChartSeries ser, int idx, bool pie) {
+      final b = StringBuffer('<c:ser><c:idx val="$idx"/><c:order val="$idx"/>');
+      b.write('<c:tx><c:strRef><c:f>Sheet1!\$B\$1</c:f><c:strCache><c:ptCount val="1"/>'
+          '<c:pt idx="0"><c:v>${esc(ser.name.isEmpty ? '系列${idx + 1}' : ser.name)}</c:v></c:pt>'
+          '</c:strCache></c:strRef></c:tx>');
+      if (ser.color != null) {
+        b.write('<c:spPr><a:solidFill><a:srgbClr val="${colorHex(ser.color)}"/></a:solidFill></c:spPr>');
+      }
+      if (pie && chart.pieColors != null) {
+        final keys = chart.pieColors!.keys.toList()..sort();
+        for (final i in keys) {
+          b.write('<c:dPt><c:idx val="$i"/><c:spPr><a:solidFill>'
+              '<a:srgbClr val="${colorHex(chart.pieColors![i])}"/></a:solidFill></c:spPr></c:dPt>');
+        }
+      }
+      b.write('<c:cat><c:strRef><c:f>Sheet1!\$A\$2:\$A\$${chart.categories.length + 1}</c:f>'
+          '<c:strCache><c:ptCount val="${chart.categories.length}"/>');
+      for (var i = 0; i < chart.categories.length; i++) {
+        b.write('<c:pt idx="$i"><c:v>${esc(chart.categories[i])}</c:v></c:pt>');
+      }
+      b.write('</c:strCache></c:strRef></c:cat>');
+      b.write('<c:val><c:numRef><c:f>Sheet1!\$B\$2:\$B\$${ser.values.length + 1}</c:f>'
+          '<c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="${ser.values.length}"/>');
+      for (var i = 0; i < ser.values.length; i++) {
+        b.write('<c:pt idx="$i"><c:v>${ser.values[i]}</c:v></c:pt>');
+      }
+      b.write('</c:numCache></c:numRef></c:val></c:ser>');
+      return b.toString();
+    }
+
+    if (chart.type == 'pie') {
+      buffer.write('<c:pieChart><c:varyColors val="1"/>');
+      if (chart.series.isNotEmpty) buffer.write(serXml(chart.series.first, 0, true));
+      buffer.write('<c:firstSliceAng val="0"/></c:pieChart>');
+    } else if (chart.type == 'line') {
+      buffer.write('<c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>');
+      for (var i = 0; i < chart.series.length; i++) {
+        buffer.write(serXml(chart.series[i], i, false));
+      }
+      buffer.write('<c:marker val="1"/><c:axId val="1001"/><c:axId val="1002"/></c:lineChart>');
+    } else {
+      final barDir = chart.type == 'bar' ? 'bar' : 'col';
+      buffer.write('<c:barChart><c:barDir val="$barDir"/><c:grouping val="clustered"/><c:varyColors val="0"/>');
+      for (var i = 0; i < chart.series.length; i++) {
+        buffer.write(serXml(chart.series[i], i, false));
+      }
+      buffer.write('<c:gapWidth val="150"/><c:axId val="1001"/><c:axId val="1002"/></c:barChart>');
+    }
+    if (chart.type != 'pie') {
+      buffer.write('<c:catAx><c:axId val="1001"/><c:scaling><c:orientation val="minMax"/></c:scaling>'
+          '<c:delete val="0"/><c:axPos val="${chart.type == 'bar' ? 'l' : 'b'}"/>'
+          '<c:crossAx val="1002"/></c:catAx>'
+          '<c:valAx><c:axId val="1002"/><c:scaling><c:orientation val="minMax"/></c:scaling>'
+          '<c:delete val="0"/><c:axPos val="${chart.type == 'bar' ? 'b' : 'l'}"/>'
+          '<c:crossAx val="1001"/><c:crossBetween val="between"/></c:valAx>');
+    }
+    buffer.write('</c:plotArea>');
+    if (chart.legend) {
+      buffer.write('<c:legend><c:legendPos val="b"/><c:overlay val="0"/></c:legend>');
+    }
+    buffer.write('<c:plotVisOnly val="1"/></c:chart></c:chartSpace>');
+    return buffer.toString();
   }
 
   String _gradientXml(List<int> colors, List<double>? stops, double angle) {
@@ -1262,7 +1650,8 @@ class PptxFilter extends OfficeFilter {
     return buffer.toString();
   }
 
-  String _slideXml(Slide slide, Presentation presentation, List<String> imageRelIds) {
+  String _slideXml(Slide slide, Presentation presentation, List<String> imageRelIds,
+      [List<String> chartRelIds = const <String>[]]) {
     final buffer = StringBuffer()
       ..write('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
       ..write('<p:sld xmlns:a="$_aNs" xmlns:r="$_rNs2" xmlns:p="$_pNs"><p:cSld>')
@@ -1282,6 +1671,9 @@ class PptxFilter extends OfficeFilter {
     }
     for (final table in slide.tables) {
       buffer.write(_tableXml(table, id++));
+    }
+    for (var i = 0; i < slide.charts.length && i < chartRelIds.length; i++) {
+      buffer.write(_chartFrameXml(slide.charts[i], chartRelIds[i], id++));
     }
     for (final shape in slide.shapes) {
       buffer.write(_shapeXml(shape, id++));
@@ -1576,4 +1968,11 @@ class _Inherit {
     merged.mergeFrom(byType);
     return merged;
   }
+}
+
+
+class _FlatEl {
+  _FlatEl(this.element, this.transform);
+  final XmlElement element;
+  final List<double> transform;
 }
