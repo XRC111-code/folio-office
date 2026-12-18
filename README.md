@@ -3,7 +3,7 @@
 一个基于 **Flutter** 的跨平台办公套件：界面参照 **WPS Office**（功能区、文件后台、多文档标签、状态栏），
 文件处理参照 **Univer**（命令式模型 + 稀疏单元格 + 公式引擎）与 **LibreOffice**（过滤器注册表 + OPC 打包）。
 
-支持 **文字 / 表格 / 演示** 三个模块，可双向读写真实的 `.docx`、`.xlsx`、`.pptx` 文件。
+支持 **文字 / 表格 / 演示** 三个模块，可双向读写真实的 `.docx`、`.xlsx`、`.pptx` 文件，并只读导入旧版二进制与 WPS 私有格式（`.doc / .wps / .wpt`、`.xls / .et / .ett`、`.ppt / .dps / .dpt`）。
 
 ## 界面
 
@@ -29,6 +29,7 @@ lib/
 │   └── slide/               # Presentation / Slide / SlideShape
 ├── filters/
 │   ├── ooxml/               # docx / xlsx / pptx 过滤器
+│   ├── legacy/              # OLE2 容器 + doc / xls / ppt / wps / et / dps 只读导入
 │   ├── text/                # csv / txt / html / 原生 folio
 │   └── builtin_filters.dart # 启动时集中注册，对应 LibreOffice 的 SfxFilterContainer
 └── ui/
@@ -74,6 +75,9 @@ lib/
 | Word 文档 | `.docx` | ✅ | ✅ | WordprocessingML，含样式/编号/表格/节属性 |
 | Excel 工作簿 | `.xlsx` | ✅ | ✅ | SpreadsheetML，含共享字符串/样式/公式/合并/冻结 |
 | PowerPoint 演示 | `.pptx` | ✅ | ✅ | PresentationML，含母版/版式/主题 |
+| Word 97-2003 | `.doc` / `.wps` / `.wpt` | ✅ | — | OLE2 + 分片表提取段落文本（不保留字符/段落格式与图片） |
+| Excel 97-2003 | `.xls` / `.et` / `.ett` | ✅ | — | BIFF8：SST、数值/RK、公式缓存值、字体/对齐、合并、列宽行高 |
+| PowerPoint 97-2003 | `.ppt` / `.dps` / `.dpt` | ✅ | — | 从 SlideContainer 文本记录提取标题与正文（按纯文本重排） |
 | CSV | `.csv` | ✅ | ✅ | 分隔符自动识别，RFC 4180 引号转义 |
 | 纯文本 | `.txt` | ✅ | ✅ | UTF-8 |
 | 网页 | `.html` | — | ✅ | 内联样式的富文本导出 |
@@ -81,6 +85,11 @@ lib/
 
 过滤器通过 `OfficeFilter.match()` 打分（扩展名 40 分、内容族 60 分）选择实现，
 新增格式只需实现 `OfficeFilter` 并注册到 `registerBuiltinFilters()`。
+
+**关于旧版 / WPS 格式**：`lib/core/io/cfb.dart` 实现了 OLE2 复合文档读取，`lib/filters/legacy/`
+下的三个解析器负责只读导入。旧版二进制格式只支持导入，另存为时仍输出 `docx/xlsx/pptx`。
+`.wps/.et/.dps` 如果实际是 OOXML（zip）内容会自动走对应的 OOXML 过滤器；如果是 WPS 私有 OLE
+容器且没有标准 `WordDocument` / `Workbook` / `PowerPoint Document` 流，则退回到从流中恢复可读文本。
 
 ## 运行与构建
 

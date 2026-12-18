@@ -307,7 +307,7 @@ class _BackstageState extends State<Backstage> {
                   ),
                   const SizedBox(height: 14),
                   _kv('运行时', 'Flutter 3.0 · Dart 2.17'),
-                  _kv('支持格式', 'docx / xlsx / pptx / csv / txt / html / folio'),
+                  _kv('支持格式', 'docx / xlsx / pptx / doc / xls / ppt / wps / et / dps / csv / txt / html / folio'),
                   _kv('撤销模型', '文档级快照栈，支持合并连续输入'),
                   _kv('渲染', 'CustomPainter 网格 + 分页文本排版'),
                   _kv('界面字体', 'HarmonyOS Sans SC'),

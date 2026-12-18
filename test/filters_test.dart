@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -275,6 +276,44 @@ void main() {
     expect(c.series.first.name, 'Folio');
     expect(c.series.first.values, [12, 18, 25]);
     expect(c.series.first.color, 0xFF2F6FED);
+  });
+
+  test('legacy doc/xls/ppt and WPS extensions import', () async {
+    final docBytes = File('test/fixtures/mini.doc').readAsBytesSync();
+    final docFilter = FilterRegistry.instance.detect(FileProbe('mini.doc', docBytes));
+    expect(docFilter?.format.id, 'legacy.doc');
+    final doc = await docFilter!.importDocument(FileProbe('mini.doc', docBytes)) as TextDocument;
+    expect(doc.plainText.contains('旧版文档测试'), isTrue);
+
+    // A WPS container exposing the WordDocument stream opens via legacy.wps.
+    final wpsFilter = FilterRegistry.instance.detect(FileProbe('mini.wps', docBytes));
+    expect(wpsFilter?.format.id, 'legacy.wps');
+    final wps = await wpsFilter!.importDocument(FileProbe('mini.wps', docBytes)) as TextDocument;
+    expect(wps.plainText.contains('旧版文档测试'), isTrue);
+
+    final xlsBytes = File('test/fixtures/mini.xls').readAsBytesSync();
+    final xlsFilter = FilterRegistry.instance.detect(FileProbe('mini.xls', xlsBytes));
+    expect(xlsFilter?.format.id, 'legacy.xls');
+    final book = await xlsFilter!.importDocument(FileProbe('mini.xls', xlsBytes)) as Workbook;
+    expect(book.sheets.first.name, '数据');
+    expect(book.sheets.first.cellOrNull(0, 0)?.text, '名称');
+    expect(book.sheets.first.cellOrNull(1, 1)?.text, '42');
+    expect(FilterRegistry.instance.detect(FileProbe('mini.et', xlsBytes))?.format.id, 'legacy.et');
+
+    final pptBytes = gzip.decode(File('test/fixtures/mini.ppt.gz').readAsBytesSync());
+    final pptFilter = FilterRegistry.instance.detect(FileProbe('mini.ppt', pptBytes));
+    expect(pptFilter?.format.id, 'legacy.ppt');
+    final pres = await pptFilter!.importDocument(FileProbe('mini.ppt', pptBytes)) as Presentation;
+    expect(pres.slides.length, 1);
+    expect(pres.slides.first.shapes.any((s) => s.text.contains('旧版演示测试页')), isTrue);
+    expect(FilterRegistry.instance.detect(FileProbe('mini.dps', pptBytes))?.format.id, 'legacy.dps');
+
+    // OOXML content renamed to a WPS extension still routes to the OOXML filter.
+    final docx = TextDocument.sample();
+    final docxBytes =
+        await FilterRegistry.instance.byId('ooxml.docx')!.exportDocument(docx);
+    expect(FilterRegistry.instance.detect(FileProbe('renamed.wps', docxBytes))?.format.id,
+        'ooxml.docx');
   });
 
   test('native folio format round trips every module', () async {

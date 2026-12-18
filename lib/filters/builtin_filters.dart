@@ -1,3 +1,4 @@
+import 'legacy/legacy_filters.dart';
 import 'ooxml/docx_filter.dart';
 import 'ooxml/pptx_filter.dart';
 import 'ooxml/xlsx_filter.dart';
@@ -15,5 +16,6 @@ void registerBuiltinFilters() {
     TxtFilter(),
     HtmlFilter(),
     FolioFilter(),
+    ...legacyFilters(),
   ]);
 }

@@ -81,7 +81,7 @@ class _OpenDialogState extends State<_OpenDialog> {
     final supportsPaths = PlatformIo.instance.supportsPaths;
     return FolioDialog(
       title: '打开文件',
-      subtitle: supportsPaths ? '直接打开 OOXML、CSV、TXT 等格式' : '浏览器环境：使用系统文件选择器',
+      subtitle: supportsPaths ? 'OOXML、旧版 Office / WPS、CSV、TXT 等' : '浏览器环境：使用系统文件选择器',
       icon: Icons.folder_open_outlined,
       width: 820,
       child: SizedBox(
